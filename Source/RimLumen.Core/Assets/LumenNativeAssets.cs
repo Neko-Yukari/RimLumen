@@ -1894,8 +1894,8 @@ public static class LumenModAssetScanner
     private static void DefaultJsonError(string packageId, string file, Exception error) =>
         Log.Error($"[RimLumen] Failed to load effect asset '{file}' from {packageId}: {error.Message}");
 
-    private static void DefaultDefError(string packageId, string defName, Exception error) =>
-        Log.Error($"[RimLumen] Failed to load effect def '{defName}' from {packageId}: {error.Message}");
+    private static void DefaultDefError(string packageId, string? defName, Exception error) =>
+        Log.Error($"[RimLumen] Failed to load effect def '{defName ?? "<unnamed>"}' from {packageId}: {error.Message}");
 
     // Ensures: registers "<packageId>:<id>" plus the bare "<id>" short name for the asset's own id and for the
     //          file-relative id. Canonical (package-qualified) keys overwrite, so a mod rescan refreshes its own

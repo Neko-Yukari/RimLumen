@@ -363,6 +363,7 @@ public static class WebEffectSerializer
         w.WriteStartObject("pointLight");
         if (!compact || light.GlowRadius != 5f) w.WriteNumber("glowRadius", light.GlowRadius);
         if (!compact || light.ColorRgb != Vector3.One) WriteColorJson(w, "color", new Vector4(light.ColorRgb, 1f));
+        if (!compact || !light.CastShadows) w.WriteBoolean("castShadows", light.CastShadows);
         if (light.IntensityOverTime is { } curve)
         {
             if (IsConstantShape(curve))
@@ -613,6 +614,7 @@ public static class WebEffectSerializer
         var el = new XElement("pointLight");
         if (!compact || light.ColorRgb != Vector3.One) el.Add(new XElement("color", FormatColor(new Vector4(light.ColorRgb, 1f))));
         if (!compact || light.GlowRadius != 5f) el.Add(new XElement("radiusCells", FormatFloat(light.GlowRadius)));
+        if (!compact || !light.CastShadows) el.Add(new XElement("castShadows", light.CastShadows ? "true" : "false"));
         if (light.IntensityOverTime is { } curve)
         {
             if (IsConstantShape(curve))

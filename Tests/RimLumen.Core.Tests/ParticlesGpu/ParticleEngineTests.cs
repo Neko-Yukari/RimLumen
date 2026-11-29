@@ -320,6 +320,55 @@ public static class ParticleEngineTests
     }
 
     [LumenFact]
+    public static void QueueTakeAndRetireAreEachIdempotent()
+    {
+        var queue = new ParticleFrameQueue();
+        var frame = new ParticleQueuedFrame(new ParticleFrame(Frame(0, 7),
+            Array.Empty<ParticleEmitterFrame>(), Array.Empty<GpuForceField>(), Array.Empty<EmitterSlotRange>()),
+            Array.Empty<Waylith.Rendering.Texture>(), Array.Empty<bool>());
+        queue.Enqueue(frame);
+        queue.Retire(7);
+        queue.Retire(7);
+        Require(queue.IsEmpty, "Retiring the same frame twice must not leave state behind.");
+        Require(!queue.TryTake(7, out _), "A retired frame must not be taken later.");
+        queue.Enqueue(frame);
+        Require(queue.TryTake(7, out ParticleQueuedFrame? taken) && ReferenceEquals(taken, frame),
+            "The queued snapshot must come back once.");
+        Require(!queue.TryTake(7, out _), "A second TryTake of a consumed frame is a miss, not a duplicate.");
+    }
+
+    [LumenFact]
+    public static void RetiringARecordedEngineFrameRestoresNothing()
+    {
+        using var engine = new LumenGpuParticleEngine(16);
+        var identity = new LumenEmitterTransform(Matrix4x4.Identity, Quaternion.Identity);
+        int first = engine.CreateInstance(Looping(), identity, -1, false, 1u);
+        int second = engine.CreateInstance(Looping(), identity, -1, false, 2u);
+        engine.CaptureMainThread(Frame(0.25f, 0));
+        engine.MarkFrameEnqueued(0);
+        engine.CompleteRecordedFrame(0);
+
+        engine.DestroyInstance(first, immediate: true);
+        engine.CaptureMainThread(Frame(0.25f, 1));
+        Require(engine.CapturedFrame!.Clears is [var clear] && clear == new EmitterSlotRange(0, 8),
+            "Frame 1 must carry the destroyed [0, 8) range.");
+
+        // Late retirement of a frame the render thread already recorded: the queue has no entry and the recorded dt and
+        // clears are consumed, so both calls are no-ops and nothing is replayed into the next capture.
+        engine.RetireFrame(0);
+        engine.RetireFrame(0);
+        engine.CaptureMainThread(Frame(0.25f, 2));
+        Require(engine.CapturedFrame!.Clears is [var kept] && kept == new EmitterSlotRange(0, 8),
+            "A retire after recording must not duplicate or drop the pending clear.");
+        Require(engine.CapturedFrame.Emitters.Length == 1, "Only the surviving emitter row is captured.");
+        // Frames 1 and 2 were captured but never enqueued, so this row accumulates both 0.25 s steps; a restore of
+        // frame 0's consumed 0.25 s would make it 0.75 s.
+        Require(MathF.Abs(engine.CapturedFrame.Emitters[0].Parameters.State.X - 0.5f) < 1e-6f,
+            $"A late retire must not replay a consumed dt; got {engine.CapturedFrame.Emitters[0].Parameters.State.X}s.");
+        engine.DestroyInstance(second, immediate: true);
+    }
+
+    [LumenFact]
     public static void LifecycleMidFrameRestartUsesOnlyRemainingTimeOnBothTiers()
     {
         var asset = new EffectAsset { EffectId = "particles.mid-frame",

@@ -35,7 +35,10 @@ void main()
         if (inShape.w > 0.5)
         {
             float line = abs(lumenCross(b - a, light.xy - a)) / length(b - a);
-            float scale = h < light.z ? light.z / (light.z - h) : max(1.0, 1.5 * light.w / max(line, 1.0 / 64.0));
+            // A point of height h < H projects to H / (H - h); a line near the light would run to infinity, so it stops
+            // at the same bound the h >= H case uses instead of leaving the pool box.
+            float maxScale = max(1.0, 1.5 * light.w / max(line, 1.0 / 64.0));
+            float scale = h < light.z ? min(light.z / (light.z - h), maxScale) : maxScale;
             ground = light.xy + (ground - light.xy) * scale;
         }
     }

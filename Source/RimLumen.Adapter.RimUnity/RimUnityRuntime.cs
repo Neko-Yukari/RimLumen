@@ -26,24 +26,37 @@ internal sealed class RimUnityRuntime
     /// <summary>False when this RimUnity build lacks <c>RimUnityMod.Bloom.mapHdrMode</c>; a warning was logged once.</summary>
     public bool CanReadMapHdrMode => mapHdrModeField != null;
 
+    /// <summary>False when this RimUnity build lacks <c>RimUnityMod.Bloom.EffectiveLayerMask</c>; the Bloom layer
+    /// exclusion mask cannot be read, so no draw adapter can be registered for it. A warning was logged once.</summary>
+    public bool CanReadEffectiveLayerMask { get; }
+
     private RimUnityRuntime(Assembly assembly, Type modType, ModContentPack provider)
     {
         Provider = provider;
         Version = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version ?? assembly.GetName().Version!.ToString();
         bloomProperty = modType.GetProperty("Bloom", BindingFlags.Public | BindingFlags.Static);
-        mapHdrModeField = bloomProperty?.PropertyType.GetField("mapHdrMode", BindingFlags.Public | BindingFlags.Instance);
+        if (bloomProperty is null)
+        {
+            CanReadEffectiveLayerMask = false;
+            isMapHdrOff = static () => false;
+            readEffectiveBloomLayerMask = static () => ~0;
+            Log.Warning($"[RimLumen.Adapter.RimUnity] RimUnity {Version} (provided by {provider.Name}) has no " +
+                "RimUnityMod.Bloom settings property; the Map HDR conflict notice and external HDR draw takeover are disabled.");
+            return;
+        }
+        // The two probes are independent: a build may still expose the per-layer Bloom mask without mapHdrMode.
+        mapHdrModeField = bloomProperty.PropertyType.GetField("mapHdrMode", BindingFlags.Public | BindingFlags.Instance);
         if (mapHdrModeField is not { FieldType.IsEnum: true })
         {
             mapHdrModeField = null;
             // Fail closed for HDR takeover when this RimUnity version cannot report its Map HDR mode.
             isMapHdrOff = static () => false;
-            readEffectiveBloomLayerMask = static () => ~0;
             Log.Warning($"[RimLumen.Adapter.RimUnity] RimUnity {Version} (provided by {provider.Name}) has no enum field " +
-                "RimUnityMod.Bloom.mapHdrMode; the Map HDR conflict notice and external HDR takeover are disabled.");
-            return;
+                "RimUnityMod.Bloom.mapHdrMode; the Map HDR conflict notice and RimUnity external draw routing are disabled.");
         }
-        isMapHdrOff = BuildIsMapHdrOff(bloomProperty!, mapHdrModeField, Version, provider.Name);
-        readEffectiveBloomLayerMask = BuildReadEffectiveBloomLayerMask(bloomProperty!, Version, provider.Name);
+        else isMapHdrOff = BuildIsMapHdrOff(bloomProperty, mapHdrModeField, Version, provider.Name);
+        readEffectiveBloomLayerMask = BuildReadEffectiveBloomLayerMask(bloomProperty, Version, provider.Name, out bool canReadMask);
+        CanReadEffectiveLayerMask = canReadMask;
     }
 
     private static Func<bool> BuildIsMapHdrOff(PropertyInfo bloom, FieldInfo field, string version, string providerName)
@@ -62,16 +75,20 @@ internal sealed class RimUnityRuntime
         return Expression.Lambda<Func<bool>>(body).Compile();
     }
 
-    private static Func<int> BuildReadEffectiveBloomLayerMask(PropertyInfo bloom, string version, string providerName)
+    private static Func<int> BuildReadEffectiveBloomLayerMask(PropertyInfo bloom, string version, string providerName,
+        out bool canReadMask)
     {
         PropertyInfo? effectiveMask = bloom.PropertyType.GetProperty("EffectiveLayerMask",
             BindingFlags.Public | BindingFlags.Instance);
         if (effectiveMask is null || effectiveMask.PropertyType != typeof(int) || effectiveMask.GetMethod is null)
         {
+            // Sentinel only: CanReadEffectiveLayerMask keeps this from ever reaching a host draw adapter.
+            canReadMask = false;
             Log.Warning($"[RimLumen.Adapter.RimUnity] RimUnity {version} (provided by {providerName}) has no int property " +
-                "RimUnityMod.Bloom.EffectiveLayerMask; assuming all layers may be claimed by RimUnity Bloom.");
+                "RimUnityMod.Bloom.EffectiveLayerMask; external HDR draw takeover is disabled.");
             return static () => ~0;
         }
+        canReadMask = true;
         var settings = Expression.Variable(bloom.PropertyType, "settings");
         var assign = Expression.Assign(settings, Expression.Property(null, bloom));
         var value = Expression.Condition(

@@ -204,6 +204,24 @@ internal static class RimUnityParticleHdrTakeover
     {
         if (drawPassId != 0) return true;
 
+        if (!rimUnity.CanReadEffectiveLayerMask)
+        {
+            Log.Warning($"[RimLumen.Adapter.RimUnity] RimUnity {rimUnity.Version} (provided by {rimUnity.Provider.Name}) " +
+                "cannot report RimUnityMod.Bloom.EffectiveLayerMask; external HDR draw takeover disabled, vanilla glow " +
+                "enhancement stays active.");
+            return false;
+        }
+        if (!rimUnity.CanReadMapHdrMode)
+        {
+            // Layers RimUnity Bloom claims must stay out of RimLumen's glow enhancement even when this RimUnity build
+            // cannot report mapHdrMode; only that exclusion mask is registered, no draw routing patch is applied.
+            drawPassId = LumenHostRegistry.RegisterDrawAdapter("RimUnity", new ExternalHdrDrawAdapter(rimUnity.ReadEffectiveBloomLayerMask));
+            Log.Warning($"[RimLumen.Adapter.RimUnity] RimUnity {rimUnity.Version} (provided by {rimUnity.Provider.Name}) " +
+                "cannot report RimUnityMod.Bloom.mapHdrMode; only the Bloom layer exclusion mask is registered and " +
+                "RimUnity external draw routing is disabled.");
+            return false;
+        }
+
         var harmony = new Harmony(HarmonyId);
         try
         {

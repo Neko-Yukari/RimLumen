@@ -15,7 +15,7 @@ using Waylith.Rendering.Compute;
 
 namespace RimLumen.Core.ParticlesGpu;
 
-internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender
+internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, ILumenFrameRetirer
 {
     private readonly HashSet<string> warnedTextures = new(StringComparer.Ordinal);
     private readonly ParticleFrameQueue pendingFrames = new();
@@ -107,10 +107,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender
             {
                 application = EngineApplication.Instance;
                 if (application is not null)
-                {
                     application.FrameRenderer.RenderThreadFrameStarting += ReleaseOnFrameStart;
-                    application.FrameRenderer.RenderThreadFrameEnded += RetireFrame;
-                }
             }
             // The graphics device may not exist yet (headless/idle host): keep the captured work pending.
             if (!EnsureGpu()) return;
@@ -677,12 +674,14 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender
             queueOrder + frame.Snapshot.Emitters.Length + frame.Snapshot.TrailEmitters.Length);
     }
 
-    private void RetireFrame(RenderFrame frame)
+    internal void RetireFrame(ulong frameNumber)
     {
-        ulong number = unchecked((ulong)frame.Timing.FrameNumber);
-        if (pendingFrames.TryTake(number, out _))
-            RestoreDroppedFrame(number);
+        if (disposed) return;
+        if (pendingFrames.TryTake(frameNumber, out _))
+            RestoreDroppedFrame(frameNumber);
     }
+
+    void ILumenFrameRetirer.RetireFrame(ulong frameIndex) => RetireFrame(frameIndex);
 
     private void ReleaseOnFrameStart()
     {
@@ -705,7 +704,6 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender
             }
             ClearPendingGpuState();
             application!.FrameRenderer.RenderThreadFrameStarting -= ReleaseOnFrameStart;
-            application.FrameRenderer.RenderThreadFrameEnded -= RetireFrame;
             application = null;
         }
     }
@@ -757,7 +755,6 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender
         if (application is not null)
         {
             application.FrameRenderer.RenderThreadFrameStarting -= ReleaseOnFrameStart;
-            application.FrameRenderer.RenderThreadFrameEnded -= RetireFrame;
             application = null;
         }
         pendingFrames.Clear();

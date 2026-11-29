@@ -42,7 +42,9 @@ void main()
     // Legacy, or a Linear pixel with no effect: the graded scene exactly as Legacy writes it.
     if (ubo.ColorBlendSpace < 0.5 || lumenLayerIsEmpty(s))
     {
-        outColor = vec4(lumenOverScene(baseWithFog, mappedHdr, s.hdr.a, false), 1.0);
+        // Written opaquely, so the software blend below has no hardware UNORM clamp: an RGBA16F coverage above 1 would
+        // drive the scene term negative. Clamp it here instead of relying on the blend state.
+        outColor = vec4(lumenOverScene(baseWithFog, mappedHdr, clamp(s.hdr.a, 0.0, 1.0), false), 1.0);
         return;
     }
     // Linear: the scene grade stays in stored units (unchanged without effects); the linear-radiance layer goes over

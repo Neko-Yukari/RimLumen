@@ -45,7 +45,7 @@ internal static class OcclusionMasks
         Vector2 size = graphic.drawSize;
         if (rotation.IsHorizontal && !graphic.ShouldDrawRotated) size = new Vector2(size.y, size.x);
         bool flip = (rotation == Rot4.West && graphic.WestFlipped || rotation == Rot4.East && graphic.EastFlipped) && !graphic.ShouldDrawRotated;
-        if (!TryMask(material, flip, size, out AlphaMask mask)) return false;
+        if (TryMask(material, flip, size) is not { } mask) return false;
         Vector3 center = thing.TrueCenter() + graphic.DrawOffset(rotation);
         var placement = new MaskPlacement(center.x, center.z, size.x, size.y);
         if (graphic.ShouldDrawRotated) TransformRotated(graphic, rotation, ref mask, ref placement);
@@ -97,7 +97,7 @@ internal static class OcclusionMasks
         var result = new SpritePiece[printed.Count];
         for (int i = 0; i < printed.Count; i++)
         {
-            if (!TryMask(printed[i].Material, printed[i].Flip, new Vector2(size, size), out AlphaMask mask)) return false;
+            if (TryMask(printed[i].Material, printed[i].Flip, new Vector2(size, size)) is not { } mask) return false;
             result[i] = new SpritePiece(mask, new MaskPlacement(printed[i].Center.x, printed[i].Center.z, size, size));
         }
         pieces = result;
@@ -105,16 +105,17 @@ internal static class OcclusionMasks
     }
 
     // Ensures: the box-filtered alpha of material's UV rectangle (flipped horizontally when flip), at 4 texels per cell
-    //          of size and MaskSamples fine samples per texel axis, cached by (texture, UV rect, flip, resolution). False
-    //          when the texture has no readable CPU pixels.
-    private static bool TryMask(Material material, bool flip, Vector2 size, out AlphaMask mask)
+    //          of size and MaskSamples fine samples per texel axis, cached by (texture, UV rect, flip, resolution); null
+    //          when the material has no Texture2D or the texture has no readable CPU pixels.
+    private static AlphaMask? TryMask(Material material, bool flip, Vector2 size)
     {
-        var texture = ((UnityEngine.Texture2D)material.mainTexture).CoreTexture;
+        if (material.mainTexture is not UnityEngine.Texture2D texture2D) return null;
+        var texture = texture2D.CoreTexture;
         int width = Math.Max(1, (int)MathF.Round(size.x * 4)), height = Math.Max(1, (int)MathF.Round(size.y * 4));
         var key = new Key(texture, material.mainTextureOffset, material.mainTextureScale, flip, width, height);
-        if (Masks.TryGetValue(key, out mask!)) return true;
+        if (Masks.TryGetValue(key, out AlphaMask? cached)) return cached;
         byte[]? pixels = texture.TryGetCpuMip0();
-        if (pixels is null) return false;
+        if (pixels is null) return null;
         int fineWidth = width * OcclusionLayout.MaskSamples, fineHeight = height * OcclusionLayout.MaskSamples;
         byte[] alpha = new byte[fineWidth * fineHeight];
         for (int z = 0; z < fineHeight; z++)
@@ -136,9 +137,9 @@ internal static class OcclusionMasks
                     }
                 alpha[z * fineWidth + x] = (byte)MathF.Round(sum / area);
             }
-        mask = new AlphaMask(width, height, alpha);
+        var mask = new AlphaMask(width, height, alpha);
         Masks.Add(key, mask);
-        return true;
+        return mask;
     }
 
     private static void TransformRotated(Graphic graphic, Rot4 rotation, ref AlphaMask mask, ref MaskPlacement placement)

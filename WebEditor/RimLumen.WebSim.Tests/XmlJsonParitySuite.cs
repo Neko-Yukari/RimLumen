@@ -20,6 +20,7 @@ internal static class XmlJsonParitySuite
         cases.Add(("XmlJsonParity.DocsApiXmlExamplesRoundTripJson", DocsApiXmlExamplesRoundTripJson));
         cases.Add(("XmlJsonParity.FullVfxContractsXmlEqualsJson", FullVfxContractsXmlEqualsJson));
         cases.Add(("XmlJsonParity.LossyXmlConversionsEmitWarnings", LossyXmlConversionsEmitWarnings));
+        cases.Add(("XmlJsonParity.PointLightCastShadowsRoundTripsBothFormats", PointLightCastShadowsRoundTripsBothFormats));
     }
 
     // Exact canonical structural serializer matching Tests/RimLumen.Core.Tests/VfxContracts/VfxContractParitySuite.cs:280-292.
@@ -456,6 +457,75 @@ internal static class XmlJsonParitySuite
         string xmlFromJson = WebEffectSerializer.ToXml(fromJson, out List<string> w, compact: true);
         TestAssert.Equal(0, w.Count, "vfx.parity lossless XML export");
         AssertSameAsset(fromJson, WebDirectXmlLoader.ParseSingle(xmlFromJson), "vfx.parity serialized XML");
+    }
+
+    // PointLightSpec.CastShadows is authored as castShadows in both formats and must survive a lossless export in each
+    // compactness mode; the compact form omits the default true.
+    private static void PointLightCastShadowsRoundTripsBothFormats()
+    {
+        const string json = """
+        {
+          "effectId": "cast-shadows",
+          "nodes": [
+            { "name": "noShadow", "pointLight": { "glowRadius": 6, "castShadows": false } },
+            { "name": "shadow", "pointLight": { "glowRadius": 4, "castShadows": true } }
+          ]
+        }
+        """;
+
+        EffectAsset asset = LumenJsonAssetLoader.Parse(json);
+        TestAssert.Equal(false, asset.Nodes[0].PointLight!.Value.CastShadows, "json castShadows false");
+        TestAssert.Equal(true, asset.Nodes[1].PointLight!.Value.CastShadows, "json castShadows true");
+
+        foreach (bool compact in new[] { true, false })
+        {
+            string roundJson = WebEffectSerializer.ToJson(asset, compact);
+            EffectAsset fromJson = LumenJsonAssetLoader.Parse(roundJson);
+            AssertSameAsset(asset, fromJson, $"castShadows JSON compact={compact}");
+            TestAssert.True(roundJson.Contains("\"castShadows\": false", StringComparison.Ordinal),
+                $"compact={compact}: castShadows false must be written, got {roundJson}");
+
+            string xml = WebEffectSerializer.ToXml(asset, out List<string> warnings, compact);
+            TestAssert.Equal(0, warnings.Count, $"castShadows XML compact={compact} warnings");
+            EffectAsset fromXml = WebDirectXmlLoader.ParseSingle(xml);
+            AssertSameAsset(asset, fromXml, $"castShadows XML compact={compact}");
+            TestAssert.True(xml.Contains("<castShadows>false</castShadows>", StringComparison.Ordinal),
+                $"compact={compact}: castShadows false must be written, got {xml}");
+        }
+
+        // The default true light (node 1) is omitted only in the compact form.
+        string compactJson = WebEffectSerializer.ToJson(asset, compact: true);
+        TestAssert.Equal(1, CountOccurrences(compactJson, "\"castShadows\""), "compact JSON writes only the false flag");
+        string fullJson = WebEffectSerializer.ToJson(asset, compact: false);
+        TestAssert.Equal(2, CountOccurrences(fullJson, "\"castShadows\""), "full JSON writes both flags");
+        string compactXml = WebEffectSerializer.ToXml(asset, out _, compact: true);
+        TestAssert.Equal(1, CountOccurrences(compactXml, "<castShadows>"), "compact XML writes only the false flag");
+        string fullXml = WebEffectSerializer.ToXml(asset, out _, compact: false);
+        TestAssert.Equal(2, CountOccurrences(fullXml, "<castShadows>"), "full XML writes both flags");
+
+        const string xmlSource = """
+        <Defs>
+          <RimLumen.Core.Assets.LumenEffectDef>
+            <defName>cast-shadows</defName>
+            <nodes>
+              <li><name>noShadow</name><pointLight><radiusCells>6</radiusCells><castShadows>false</castShadows></pointLight></li>
+              <li><name>shadow</name><pointLight><radiusCells>4</radiusCells><castShadows>true</castShadows></pointLight></li>
+            </nodes>
+          </RimLumen.Core.Assets.LumenEffectDef>
+        </Defs>
+        """;
+        EffectAsset fromSource = WebDirectXmlLoader.ParseSingle(xmlSource);
+        TestAssert.Equal(false, fromSource.Nodes[0].PointLight!.Value.CastShadows, "xml castShadows false");
+        TestAssert.Equal(true, fromSource.Nodes[1].PointLight!.Value.CastShadows, "xml castShadows true");
+        AssertSameAsset(asset, fromSource, "castShadows XML source equals JSON source");
+    }
+
+    private static int CountOccurrences(string text, string needle)
+    {
+        int count = 0;
+        for (int i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+            count++;
+        return count;
     }
 
     private static void LossyXmlConversionsEmitWarnings()

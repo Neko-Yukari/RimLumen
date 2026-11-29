@@ -31,6 +31,8 @@ internal sealed class RimLumenPipeline : IDisposable
     internal LightingTakeover Takeover { get; private set; } = null!;
     private bool renderMapFrame;
     private bool takeoverFrame;
+    // Set when BeginCapture queued this frame's contributor work; cleared when the frame is handed to the host or retired.
+    private bool enqueuedForCapture;
     private Map? lastMap;
     private ulong captureIndex;
     private float gameSeconds;
@@ -161,6 +163,7 @@ internal sealed class RimLumenPipeline : IDisposable
         captureIndex = (ulong)timing.FrameNumber;
         renderMapFrame = false;
         takeoverFrame = false;
+        enqueuedForCapture = false;
         colorBlendSpace = RimLumenRenderHost.CurrentFrameColorBlendSpace;
         mapIndex = -1;
         contributors = Array.Empty<ILumenFrameContributor>();
@@ -221,6 +224,7 @@ internal sealed class RimLumenPipeline : IDisposable
                 LightPool.Stage(captureIndex, LumenSceneBootstrap.Service.Lights);
         }
         if (!renderMap) return;
+        enqueuedForCapture = true;
         if (takeoverFrame) LightPool.StageVanilla(captureIndex, map);
         LightPool.Prepare(captureIndex, map, takeoverFrame, RimLumenRenderHost.ObjectShadows);
         bool changed = activeContributorBuffer.Count != activeContributors.Length;
@@ -236,6 +240,7 @@ internal sealed class RimLumenPipeline : IDisposable
         Captured = null;
         if (!renderMapFrame || SimulatableMap() == null || !IsMapRendered() || Current.CameraDriver?.MyCamera == null)
         {
+            RetireEnqueuedFrame();
             RestorePendingAdapterCommandsIfMapActive();
             return null;
         }
@@ -244,12 +249,15 @@ internal sealed class RimLumenPipeline : IDisposable
         try
         {
             Captured = CaptureFrame(in timing, snapshot, ref mesh, ref glowMesh, ref lightMesh, ref shadowMesh, ref distortionMesh);
+            // The host's RenderFrame owns a captured frame from here on.
+            if (Captured is not null) enqueuedForCapture = false;
             return Captured;
         }
         finally
         {
             if (Captured is null)
             {
+                RetireEnqueuedFrame();
                 RestoreAllAdapterCommands(in snapshot);
                 mesh?.Dispose();
                 glowMesh?.Dispose();
@@ -258,6 +266,16 @@ internal sealed class RimLumenPipeline : IDisposable
                 distortionMesh?.Dispose();
             }
         }
+    }
+
+    // Ensures: any thread on the main-thread capture path; retires this capture's queued contributor work exactly once.
+    internal void RetireEnqueuedFrame()
+    {
+        if (!enqueuedForCapture) return;
+        enqueuedForCapture = false;
+        foreach (ILumenFrameContributor contributor in contributors)
+            if (contributor is ILumenFrameRetirer retirer)
+                retirer.RetireFrame(captureIndex);
     }
 
     internal void RestorePendingAdapterCommandsIfMapActive()
@@ -628,6 +646,10 @@ internal sealed class PipelineFrame(
 
     public void Dispose()
     {
+        // Contributors that queued GPU work for this frame retire it here; a recorded frame is already consumed.
+        foreach (ILumenFrameContributor contributor in Contributors)
+            if (contributor is ILumenFrameRetirer retirer)
+                retirer.RetireFrame(Index);
         Mesh?.Dispose();
         GlowMesh?.Dispose();
         LightMesh?.Dispose();

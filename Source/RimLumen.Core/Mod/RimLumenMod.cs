@@ -76,17 +76,50 @@ public sealed class RimLumenSettings : ModSettings
         if (missingPackId is not null)
             Log.Warning($"[RimLumen] Saved shader pack '{missingPackId}' is not available; falling back to Standard ('{entry.Id}').");
 
-        if (forceReloadPack || !string.Equals(appliedPackId, entry.Id, StringComparison.OrdinalIgnoreCase))
+        PackSyncDecision sync = ResolvePackSync(forceReloadPack, appliedPackId, entry.Id, RimLumenRenderHost.ActiveShaderPack.Id);
+        if (sync.ShouldReload)
         {
-            appliedPackId = entry.Id;
+            appliedPackId = sync.AppliedPackId;
             RimLumenRenderHost.ReloadShaderPack(entry.Spec);
             entry = ShaderPackCatalog.FindOrDefault(RimLumenRenderHost.ActiveShaderPack.Id, packs);
             SelectedShaderPackId = entry.Id;
             appliedPackId = entry.Id;
         }
+        else
+        {
+            // A failing pack reverted to the built-in default after this id was applied: follow the live pack so the
+            // window, the sliders and the per-pack overrides stop addressing a pack that is no longer running.
+            SelectedShaderPackId = sync.SelectedPackId;
+            appliedPackId = sync.AppliedPackId;
+            entry = ShaderPackCatalog.FindOrDefault(sync.EffectivePackId, packs);
+        }
 
         ShaderPackCatalog.ApplyOptionsToRuntime(entry, PackParamOverrides, RimLumenRenderHost.ShaderPackParams);
         RimLumenRenderHost.SetObjectShadows(entry.Spec, ObjectShadowsFor(entry));
+    }
+
+    // Ensures: realigns the persisted selection with the pack the host actually runs, without reloading anything.
+    //          A pending switch (selected differs from applied) is left to ApplyToRuntime.
+    internal void SyncPackSelection()
+    {
+        PackSyncDecision sync = ResolvePackSync(false, appliedPackId, SelectedShaderPackId, RimLumenRenderHost.ActiveShaderPack.Id);
+        if (sync.ShouldReload) return;
+        SelectedShaderPackId = sync.SelectedPackId;
+        appliedPackId = sync.AppliedPackId;
+    }
+
+    // Pure: no settings or host state is read. Reconciles the persisted selection with the pack the host really runs.
+    //   forceReloadPack or a changed selection asks the caller to reload, after which the caller narrows the ids to the
+    //   host's active pack. Otherwise a host that fell back to another pack (the built-in default after a failed pack)
+    //   wins, and every returned id names that fallback so the next capture or settings render targets it.
+    internal static PackSyncDecision ResolvePackSync(bool forceReloadPack, string? appliedPackId,
+        string selectedPackId, string activePackId)
+    {
+        if (forceReloadPack || !string.Equals(appliedPackId, selectedPackId, StringComparison.OrdinalIgnoreCase))
+            return new PackSyncDecision(true, selectedPackId, selectedPackId, selectedPackId);
+        if (!string.Equals(activePackId, selectedPackId, StringComparison.OrdinalIgnoreCase))
+            return new PackSyncDecision(false, activePackId, activePackId, activePackId);
+        return new PackSyncDecision(false, selectedPackId, selectedPackId, selectedPackId);
     }
 
     internal ShaderPackEntry ResolvePackSettings(IReadOnlyList<ShaderPackEntry> packs, out string? missingPackId)
@@ -154,6 +187,9 @@ public sealed class RimLumenMod : Verse.Mod
     public override void DoSettingsWindowContents(Rect inRect)
     {
         IReadOnlyList<ShaderPackEntry> packs = ShaderPackCatalog.GetAvailablePacks();
+        // A pack that failed at record time reverted the host to the built-in default; show that pack, its error and its
+        // overrides instead of the id that is no longer live.
+        Settings.SyncPackSelection();
         ShaderPackEntry activeEntry = ShaderPackCatalog.FindOrDefault(Settings.SelectedShaderPackId, packs);
         bool glowBefore = Settings.EnhanceVanillaAdditiveGlow;
         bool takeoverBefore = Settings.LightingTakeover;
@@ -414,6 +450,11 @@ public sealed class RimLumenMod : Verse.Mod
         return single.Length <= maxChars ? single : single[..maxChars] + "...";
     }
 }
+
+// Result of RimLumenSettings.ResolvePackSync: whether the caller must reload, and the three ids (persisted selection,
+// applied selection, pack the host really runs) it should settle on.
+internal readonly record struct PackSyncDecision(bool ShouldReload, string SelectedPackId, string AppliedPackId,
+    string EffectivePackId);
 
 // Queues initial pack and setting application from CallAll so it runs on the main thread after
 // RimLumenStartup.Install has registered 1.7/Shaders and created the pipeline.

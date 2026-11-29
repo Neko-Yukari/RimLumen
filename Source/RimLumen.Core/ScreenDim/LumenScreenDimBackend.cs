@@ -82,8 +82,8 @@ public sealed class LumenScreenDimBackend : ILumenNodeFeatureBackend, ILumenFram
         if (instance.Clock.IsDrained(instance.Spec.Duration)) instances.Remove(instanceId);
     }
 
-    // Ensures: 1 - prod(1 - a_i) over the instances visible on mapIndex, a_i = min(1, Strength * intensity *
-    //          StrengthOverTime(t)); 0 when none is visible.
+    // Ensures: 1 - prod(1 - a_i) over the instances visible on mapIndex, a_i = clamp(Strength * intensity *
+    //          StrengthOverTime(t), 0, 1); 0 when none is visible.
     internal float Coverage(int mapIndex)
     {
         float uncovered = 1f;
@@ -94,7 +94,9 @@ public sealed class LumenScreenDimBackend : ILumenNodeFeatureBackend, ILumenFram
             ScreenDimSpec spec = instance.Spec;
             if (instance.Frame.MapIndex != mapIndex || !instance.Clock.IsVisible(spec.Duration)) continue;
             float curve = spec.StrengthOverTime is { } strength ? CurveEvaluator.Evaluate(strength, instance.Clock.Time) : 1f;
-            uncovered *= 1f - MathF.Min(1f, spec.Strength * instance.Frame.Intensity * curve);
+            // Clamp below too: a curve can dip negative, and an uncovered factor above 1 would invert this dim onto
+            // every other dim's coverage instead of contributing nothing.
+            uncovered *= 1f - Math.Clamp(spec.Strength * instance.Frame.Intensity * curve, 0f, 1f);
         }
         return 1f - uncovered;
     }

@@ -9,7 +9,8 @@ namespace RimLumen.Core.ParticlesGpu;
 internal sealed record ParticleQueuedFrame(ParticleFrame Snapshot, Texture[] Textures, bool[] TexturePresent,
     ParticleGpuFrame? Gpu = null);
 
-// Producer: capture thread. Consumer and retirement: render thread. Keys are
+// Producer: capture thread (main). Consumer and retirement: any thread (atomic TryRemove), matching the
+// main-thread abort retirement and the render thread's PipelineFrame.Dispose(). Keys are
 // host Timing.FrameNumber, never the rotating SubmissionFrameIndex.
 internal sealed class ParticleFrameQueue
 {

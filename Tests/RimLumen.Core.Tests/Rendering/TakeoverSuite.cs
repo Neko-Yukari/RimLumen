@@ -96,6 +96,24 @@ public static class TakeoverSuite
     }
 
     [LumenFact]
+    public static void DynamicShadowInsideALightPoolAlsoScalesThePool()
+    {
+        // Known limitation (Option A): the 3175 pass has neither the 3100 sky colour nor its roof factor, so it divides
+        // the whole pixel by S. Inside a light pool that applies the dynamic factor to the pool term as well.
+        var sky = Vector4.One;
+        const float s = 0.5f, sd = 0.25f;
+        Vector4 lit = SunShadowComposition.Overlay(sky, 0f, new Vector3(s), new Vector3(0.2f));
+        Near(new Vector4(0.7f, 0.7f, 0.7f, 1f), lit);
+        float factor = SunShadowComposition.DynamicFactor(s, sd);
+        Near(0.5f, factor);
+        // Pool pixels end at 0.35, not at the 0.45 a sky-only correction would keep (min(s, sd) * sky + 0.2).
+        Near(0.35f, lit.X * factor);
+        float unlit = SunShadowComposition.Overlay(sky, 0f, new Vector3(s), Vector3.Zero).X;
+        Near(MathF.Min(s, sd), unlit * factor);
+        Near(0.25f, unlit * factor);
+    }
+
+    [LumenFact]
     public static void OverlayMatchesVanillaLightOverlayWhenUnshadowed()
     {
         // Worked from vanilla LightOverlay.frag.glsl: sky (0.8, 0.7, 0.6, 1), a = 0.4, glow (0.9, 0.2, 0.1) gives

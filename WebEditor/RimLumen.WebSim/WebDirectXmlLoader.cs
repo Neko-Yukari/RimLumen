@@ -772,6 +772,7 @@ public static class WebDirectXmlLoader
     private static readonly string[] PointLightKnownFields =
     {
         "color", "colorLinear", "colorRgb", "overlightRadius", "radiusCells", "intensity", "intensityOverTime",
+        "castShadows",
     };
     private static void ReadPointLightField(LumenPointLightXml l, XElement el)
     {
@@ -784,6 +785,7 @@ public static class WebDirectXmlLoader
             case "radiusCells": l.radiusCells = ParseFloat(el); break;
             case "intensity": l.intensity = ParseFloat(el); break;
             case "intensityOverTime": l.intensityOverTime = ParseCurveKeyList(el); break;
+            case "castShadows": l.castShadows = ParseBool(el); break;
             default: throw UnknownOrCaseMismatchField(el, nameof(LumenPointLightXml), PointLightKnownFields);
         }
     }

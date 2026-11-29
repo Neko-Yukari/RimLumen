@@ -43,6 +43,26 @@ public static class ScreenDimSuite
     }
 
     [LumenFact]
+    public static void NegativeCurveSampleCannotCancelAnotherDimsCoverage()
+    {
+        // A large negative out-tangent drives this curve below 0 at t = 0.1 (0.972 - 3.24 + 0.028 = -2.24). Left
+        // unclamped its dim would weigh 1 - (-2.24) = 3.24 and cancel the other, steady dim's 0.5 coverage.
+        var backend = new LumenScreenDimBackend();
+        var spec = new ScreenDimSpec
+        {
+            Strength = 1f,
+            StrengthOverTime = new ScalarCurve(new[] { new CurveKey(0f, 1f, 0f, -40f), new CurveKey(1f, 1f) }),
+        };
+        int dipping = backend.CreateInstance(Node(spec), Frame(7, false, 0f), realTime: false, seed: 1);
+        int steady = backend.CreateInstance(Node(new ScreenDimSpec { Strength = 0.5f }), Frame(7, false, 0f), realTime: false, seed: 2);
+        backend.RestartInstance(dipping);
+        backend.RestartInstance(steady);
+        backend.UpdateInstance(dipping, Frame(7, true, 0.1f));
+        backend.UpdateInstance(steady, Frame(7, true, 0.1f));
+        Near(0.5f, backend.Coverage(7));
+    }
+
+    [LumenFact]
     public static void TimedDimFadesOnItsCurveThroughDrainAndUntimedDimEndsWithIt()
     {
         var backend = new LumenScreenDimBackend();

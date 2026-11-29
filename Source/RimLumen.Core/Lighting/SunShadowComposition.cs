@@ -14,6 +14,10 @@ internal static class SunShadowComposition
 
     // Dynamic SunShadowFade output under takeover. s: ground factor S at the pixel (> 0), sd: vanilla dynamic factor
     // mix(_Color, 1, fade). Ensures: min(1, sd / s), so the pixel ends at s * result = min(s, sd): shaded once, never s*sd.
+    // Known limitation (Option A): this pass runs at queue 3175, after the 3100 LightOverlay, and has neither its sky
+    // colour nor its roof factor, so it divides the whole pixel by S. A pixel inside a light pool therefore takes the
+    // dynamic factor on its pool term too: it ends below min(s, sd) + glow instead of shading only the sky share.
+    // Fixing that would need another render target at 3100; it is deliberately not added here.
     internal static float DynamicFactor(float s, float sd) => MathF.Min(1f, sd / s);
 
     // Replaced LightOverlay colour before the 0.5 blend scale (vanilla LightOverlay.frag.glsl with the sun applied).
