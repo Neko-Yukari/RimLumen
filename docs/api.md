@@ -177,6 +177,21 @@ RimLumen 在启动阶段自动扫描所有启用模组的以下两个目录（�
 
   粒子尺寸曲线由 L1 和 L2 使用相同的 64 点查找表（LUT）：采样点为 `i/63`（`i = 0…63`），包含两端，再对相邻样本插值。阶跃可能在宽度为 `1/63` 的采样区间内被平滑，不能保证精确保留。点光曲线按秒直接求值，不使用该粒子查找表。
 - **材质颜色**：`materialTint` 默认为 `(1,1,1,1)`，与 `startColor` 和渐变遵循上述颜色范围；`colorSpace` 为 `Stored`（默认）或 `Linear`。令 `vertex = startColor × gradient`。Stored 的 RGB 为 `vertex × tint × texel`；Linear 的 RGB 为 `E(vertex × D(tint) × (贴图为 sRGB ? D(texel) : texel))`。`vertex` 不解码。标量增益 `g = hdrIntensity × intensity` 在材质颜色转入本帧混合空间之后才乘到 RGB 上（Legacy 为 `g × rgb`，Linear 混合空间为 `g × D(rgb)`），不经过任何 sRGB 传递函数放大或压缩；`D` / `E` 分别为 sRGB 解码 / 编码，在非负值上延伸至大于 1，不截断。alpha 始终为三个原始 alpha 的乘积，再应用软粒子覆盖度和混合模式要求的预乘。逐分量计算中，`D(x) = x/12.92`（`x <= 0.04045`），否则为 `((x+0.055)/1.055)^2.4`；`E(x) = 12.92*x`（`x <= 0.0031308`），否则为 `1.055*x^(1/2.4)-0.055`。依据 RimUnity 固定版本 `45ca90987f7d3721715b45c021cab986ee14c468` 的 `Source/Shared/ShaderColorSpace.cs:69-103,122-134`。此处只描述材质计算，不改变玩家混合空间。
+- **Mesh 粒子（`billboardMode: "Mesh"`）**：每个粒子绘制 `meshKey` 指定的网格，L1 和 L2 规则相同。`meshKey` 必填，且须在资产加载前用 `LumenMeshRegistry.Register(string key, LumenMeshGeometry geometry)` 注册（命名空间 `RimLumen.Core.Assets`，主线程调用）；缺失或未注册的键直接拒绝资产，不回退到其他网格。非 `Mesh` 发射器写 `meshKey` 或 `meshAlignment` 同样拒绝。已播放的发射器保留解析时的网格，重复注册同一键只影响之后的播放。
+
+  网格只有位置、UV 和三角形索引，不受光照。顶点数为 3～1024，索引数为 3～4096 且是 3 的倍数。每个 Mesh 模式发射器（任意层级）还需同时满足 `maxParticles × 网格顶点数 ≤ 65,536`（`LumenMeshGeometry.MaxEmitterVertices`）和 `maxParticles × 网格索引数 ≤ 262,144`（`LumenMeshGeometry.MaxEmitterIndices`），任一超出即在解析期拒绝资产。运行期 L1 一帧内所有可见 Mesh 发射器合计最多 4,194,304 个顶点、16,777,216 个索引；超出预算的发射器当帧不绘制，模拟照常推进，回到预算内即恢复，并以黄字警告提示（最多每 10 秒一次）。`LumenMeshRegistry.LoadObj(string filePath)` 用 Waylith `ObjMeshLoader` 读取 `.obj` 文件并返回几何体，不注册。读取结果遵循 Waylith 的 OBJ 约定：X 取反、绕序反转、多边形三角化，缺少 `vt` 的顶点 UV 为 `(0,0)`。
+
+  网格坐标乘以粒子当前全宽，即 1 个网格单位等于粒子宽度；网格 UV 映射到当前序列帧格子内。未设置 `textureKey` 时网格按实心绘制，不使用圆斑的径向衰减。v1 只支持单一网格、统一尺寸、无逐粒子旋转；`meshes`、`meshWeights`、`meshDistribution`、`pivot`、`flip`、`startSize3D`、`startRotation3D` 和 `rotationOverLifetime` 会按字段名拒绝。
+
+  `meshAlignment` 决定网格 X/Y/Z 对应的世界轴，省略时为 `Horizontal`：
+
+  - `Horizontal`：网格 X 对应世界 +X，Y 对应世界 +Z（北），Z 对应世界 −Y，与 `Horizontal` 面片的基向量相同。
+  - `Camera`：使用相机面片的右、上轴，Z 为两者叉积。
+  - `Vertical`：使用 `Vertical` 面片的轴。
+  - `Local`：使用节点的世界旋转。
+  - `Velocity`：网格 +Z 指向粒子当前速度，+Y 尽量接近世界上方；速度为 0 时保留世界轴。方向每帧随速度更新，等同 Unity `renderer.alignment = Velocity`，不是 `shape.alignToDirection`；不支持出生时固定的朝向。
+
+  原版正俯视 2D 相机下，各对齐方式先在 3D 中求出朝向，再压平到 `MoteOverhead` 层，只保留 XZ 投影。
 - **渐变（`colorOverLifetime`）**：支持颜色数组（单色常量）或停靠点数组 `[[time, [r,g,b,a]], ...]` 或对象 `{ "stops": [{ "time": 0, "color": [r,g,b,a] }] }`，要求 `time` 严格递增。
 - **`pointLight`**：JSON 下颜色键为 `color`（RGBA），半径键为 `glowRadius`（单位：地图格）。点光是纯视觉光池，不写入原版 `GlowGrid`，不影响心情、种植和工作速度。圆心取节点世界位置在地面上的投影，节点高度 Y（离地格数）决定它投出的高度阴影有多长，见第七章第 4 节。地下的光源（Y < 0）按放在地面上处理。引擎不设最低高度：Y = 0 的光源贴着地面，所有有高度的物体都会投出延伸至光池边缘、沿地面淡出的阴影。想要短阴影就抬高节点；灯具类效果光推荐 Y 为 1～2 格（原版墙高 1 格）。半径 `R = glowRadius`，衰减公式为 `w = (1 - (d/R)^2)^2`，在 `d >= R` 处精确为 `0`。各光源项 `L = color × intensityOverTime × w` 在重叠处线性相加，总和只作用一次：场景变为 `scene × (1 + C(ΣL))`，其中 `C` 在峰值不超过 1 时为恒等，超过后峰值保持 1 并沿色相趋白，因此重叠处最多提亮 2 倍。绘制在原版光照层之后，迷雾、黑暗和屋顶照常覆盖。推荐 `intensity`：常亮灯具 `0.5–1.2`，短促强闪光 `1.0–2.0`；不要把原版 `GlowGrid` 的 `3.6` 尺度照搬到视觉光池上。光池每帧跟随节点。`intensity` 和曲线关键帧值须有限且 `>= 0`，无上限；有效强度 `<= 0` 时不绘制。`overlightRadius` 已移除，JSON 和 XML 解析均直接拒绝。光池会被墙、门和掩体遮挡，掩体遮挡按贴图生成，见第七章第 4 节。每个特效点光支持布尔资产字段 `castShadows`（JSON 为 `"castShadows"`、XML 为 `<castShadows>`、C# 为 `PointLightSpec.CastShadows`，默认 `true`，无运行时设置 API）：为 `true` 时受墙、门、岩石、掩体遮挡，并在光影包及设置全局 `objectShadows` 开启时投射物体轮廓阴影；设为 `false` 时完全不读遮挡图也不生成物体阴影或占用阴影通道，不受遮挡且不投影（即使全局 `objectShadows` 开启）。原版发光体与接管太阳无此字段，固定投影，仅受全局 `objectShadows` 控制。原版日影/月影（`SunShadow` 3170、`SunShadowFade` 3175）落在光池里时只压掉日光：阴影乘数由 `c` 改为逐通道 `(c+L)/(1+L)`，`L` 为该像素压缩后的光池项；没有光池的像素与原版逐像素一致。只替换原版材质加原版着色器的阴影绘制，其他模组替换过的阴影（如 RimIris 水面阴影）保持原样并记录一次警告。已知近似：光池把画面提亮到顶处阴影恢复偏少；3101 之后画的折射、加色和雾会一起被提亮；原版灯光不分离；HDR 粒子/泛光层与 IsoRim 3D 阴影不覆盖。需要游戏逻辑光时，见第七章第 3 节的 `CompRimLumenLogicalLight`。
 - **力场 `strength`**：JSON、XML 与 C# 均须显式提供；省略时拒绝资产，不使用默认值。
@@ -477,7 +492,8 @@ XML 发射器使用 `<colorSpace>` 和 `<materialTint>`，默认分别为 `Store
 - **`LumenShapeKind`**：`Point`（0）、`Sphere`（1）、`CircleXZ`（2）、`Cone`（3）、`Box`（4）、`SphereShell`（5）、`Hemisphere`（6）、`HemisphereShell`（7）、`CircleEdgeXZ`（8）、`ConeShell`（9）、`ConeVolume`（10）、`ConeVolumeShell`（11）、`SingleSidedEdge`（12）、`BoxShell`（13）、`BoxEdge`（14）、`Donut`（15）、`Rectangle`（16）。
 - **`LumenBlendMode`**：`Additive`（0，推荐发光与火焰）/ `AlphaBlend`（1，烟雾与水雾）/ `Premultiplied`（2）。
 - **`LumenDepthMask`**：`None`（`0`，默认）/ `NorthBehindReference`（`1`，原版正俯视 2D 相机下在 `Projectile` 层测试参考线北侧的遮挡）。
-- **`LumenBillboardMode`**：`Camera`（0，面向相机）/ `Horizontal`（1，水平贴地面片）/ `StretchedVelocity`（2，按速度方向拉伸，配合 `VelocityStretchFactor` 与 `LengthScale`）/ `Mesh`（3，暂不支持：JSON 和 XML 解析器都以带字段路径的错误拒绝，如 `node 0 ('root').emitter.billboardMode`）/ `Vertical`（4）/ `Local`（5）。
+- **`LumenBillboardMode`**：`Camera`（0，面向相机）/ `Horizontal`（1，水平贴地面片）/ `StretchedVelocity`（2，按速度方向拉伸，配合 `VelocityStretchFactor` 与 `LengthScale`）/ `Mesh`（3，每个粒子绘制一个注册网格，见第三章「Mesh 粒子」）/ `Vertical`（4）/ `Local`（5）。
+- **`LumenMeshAlignment`**：`Camera`（0）/ `Horizontal`（1，默认）/ `Vertical`（2）/ `Local`（3）/ `Velocity`（4），仅用于 `billboardMode` 为 `Mesh` 的发射器。
 - **`LumenEnvironmentChannel`**：`[Flags]` 位掩码：`None`（`0`）、`Explosion`（`1`）、`Cursor`（`2`）。
 - **`LumenEnvironmentForceShape`**：`HorizontalRadial`（`0`，地面 XZ 线性衰减）/ `SphericalRadial`（`1`，三维球面线性衰减）/ `SphericalWave`（`2`，向外扩张的三维球壳波，仅用于瞬态脉冲）。
 - **`LumenInteractionTrigger`**：`CursorEnter`（`0`）/ `CursorExit`（`1`）/ `CursorStay`（`2`）/ `CursorSwipe`（`3`）/ `Explosion`（`4`）。
