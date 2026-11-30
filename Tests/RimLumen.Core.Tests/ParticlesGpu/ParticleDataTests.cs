@@ -307,7 +307,7 @@ public static class ParticleDataTests
         Offset<GpuParticle>(nameof(GpuParticle.Seed), 52);
         Offset<GpuParticle>(nameof(GpuParticle.ActiveEmitter), 56);
         Offset<GpuParticle>(nameof(GpuParticle.SpawnAnchorXZ), 60);
-        Equal(480, Marshal.SizeOf<GpuEmitterParams>());
+        Equal(496, Marshal.SizeOf<GpuEmitterParams>());
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.World), 0);
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.Slots), 64);
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.Shape), 80);
@@ -338,6 +338,7 @@ public static class ParticleDataTests
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.SourceLinkCount), 468);
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.StateSlot), 472);
         Offset<GpuEmitterParams>(nameof(GpuEmitterParams.EmitEvents), 476);
+        Offset<GpuEmitterParams>("Mesh", 480);
         Equal(64, Marshal.SizeOf<Matrix4x4>());
         Offset<Matrix4x4>(nameof(Matrix4x4.M11), 0);
         Offset<Matrix4x4>(nameof(Matrix4x4.M21), 16);

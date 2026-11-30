@@ -27,6 +27,8 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
     private sealed class Emitter
     {
         public required EmitterSpec Spec;
+        // Mesh mode: the geometry resolved at acquisition (later re-registration of the key does not affect it).
+        public LumenMeshGeometry? Mesh;
         public required GpuCurveSample[] Curves;
         public required EmissionScheduler Scheduler;
         public LumenEmitterTransform Transform;
@@ -38,6 +40,8 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         public int Group;
         public uint RandomState;
         public int LiveCount;
+        // This frame's batch left the emitter's mesh geometry out to stay within L1MeshBudget.
+        public bool SkipGeometry;
         public int PendingBurst;
         public bool IsVertical3D;
         public float? DepthReferenceZ;
@@ -213,16 +217,21 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
     {
         public ParticleVertex[] Vertices = Array.Empty<ParticleVertex>();
         public uint[] Indices = Array.Empty<uint>();
-        // Owning emitter of each particle quad (quad k holds indices [6k, 6k + 6)) and of each trail sub-batch, in order.
+        // Owning emitter of each particle slot and of each trail sub-batch, in order. The first ParticleBatches.Count
+        // sub-batches hold particles: slot FirstSlot + j owns indices [IndexStart + j * IndexStride, + IndexStride).
         public int[] QuadOwners = Array.Empty<int>();
         public readonly List<int> TrailOwners = new();
         public readonly List<L1SubBatch> SubBatches = new();
+        public readonly List<(int FirstSlot, int IndexStride)> ParticleBatches = new();
         public readonly Dictionary<int, int> LiveCounts = new();
         public int VertexCount;
         public int IndexCount;
-        public int QuadCount;
         public int ParticleCount;
         public bool HasActiveWork;
+        // Mesh geometry this frame's visible emitters asked for, and how many emitters L1MeshBudget left out.
+        public long MeshDemandVertices;
+        public long MeshDemandIndices;
+        public int SkippedMeshEmitters;
     }
 
     // Every host value the simulation reads, gathered on the main thread before it runs.
@@ -242,10 +251,14 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
     private int particleCount;
     private readonly List<ParticleSubEvent> subEvents = new();
     private readonly List<int> reclaimed = new();
-    private readonly Dictionary<(string? TextureKey, LumenBlendMode BlendMode, float SoftParticleFadeDistance, Vector4 MaterialTint, LumenColorSpace ColorSpace), int> groupIds = new();
-    private readonly List<(string? TextureKey, LumenBlendMode BlendMode, float SoftParticleFadeDistance, Vector4 MaterialTint, LumenColorSpace ColorSpace)> groupKeys = new();
+    // Mesh is null for quads; a group shares one geometry, so its vertex and index strides are uniform.
+    // Groups key on the per-particle vertex/index stride, not the geometry, so a re-registered mesh reuses its group.
+    private readonly Dictionary<(string? TextureKey, LumenBlendMode BlendMode, float SoftParticleFadeDistance, Vector4 MaterialTint, LumenColorSpace ColorSpace, int VertexStride, int IndexStride), int> groupIds = new();
+    private readonly List<(string? TextureKey, LumenBlendMode BlendMode, float SoftParticleFadeDistance, Vector4 MaterialTint, LumenColorSpace ColorSpace, int VertexStride, int IndexStride)> groupKeys = new();
     private int[] groupCounts = Array.Empty<int>();
     private int[] groupCursors = Array.Empty<int>();
+    private int[] groupVertexCursors = Array.Empty<int>();
+    private int[] groupIndexCursors = Array.Empty<int>();
     private FrameOutput back = new();
 
     // Main-thread state.
@@ -254,10 +267,13 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
     private readonly HashSet<int> droppedIds = new();
     private readonly Dictionary<(int MapIndex, LumenEnvironmentChannel Channels), (int Start, int Count)> environmentRanges = new();
     private readonly List<L1SubBatch> keptBatches = new();
+    private readonly List<(int FirstSlot, int IndexStride)> keptParticleBatches = new();
+    private readonly List<int> keptTrailOwners = new();
     private FrameOutput front = new();
     private int nextId;
     private bool active;
     private bool simulationInFlight;
+    private long? lastMeshBudgetWarningMs;
 
     // Requires: seed is any int; identical seeds and inputs produce identical particle states.
     public CpuParticleSimulator(int seed = 0x5EED) => this.seed = seed;
@@ -288,14 +304,14 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         ? throw new InvalidOperationException("An L1 simulation job is in flight; read LiveParticles after CompleteOffThread.")
         : particles.AsSpan(0, particleCount);
 
-    // Ensures: particle quad and trail strip vertices/indices of the last completed simulation.
+    // Ensures: particle quad or mesh and trail strip vertices/indices of the last completed simulation.
     public ReadOnlySpan<ParticleVertex> Vertices => front.Vertices.AsSpan(0, front.VertexCount);
 
     public ReadOnlySpan<uint> Indices => front.Indices.AsSpan(0, front.IndexCount);
 
     // Ensures: contiguous index sub-batches grouped by (TextureKey, BlendMode) for the last completed simulation,
-    //          in group first-acquisition order, empty groups omitted. IndexStart/IndexCount address Indices;
-    //          together the ranges cover exactly LiveParticleCount * 6 indices. A single-group frame keeps
+    //          (and mesh geometry) in group first-acquisition order, empty groups omitted. IndexStart/IndexCount
+    //          address Indices; each particle spans 6 indices, or its mesh's IndexCount in Mesh mode. A single-group frame keeps
     //          LiveParticles order in Vertices/Indices.
     public IReadOnlyList<L1SubBatch> SubBatches => front.SubBatches;
 
@@ -315,6 +331,7 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
             Curves = curves,
             Scheduler = new EmissionScheduler(spec, emissionSeed),
             Spec = spec, Transform = worldTransform, RealTime = realTime, MapIndex = mapIndex,
+            Mesh = spec.BillboardMode == LumenBillboardMode.Mesh ? LumenMeshRegistry.Resolve(spec.MeshKey!) : null,
             State = emitting ? EmissionState.Emitting : EmissionState.Dormant,
             RateMultiplier = rateMultiplier, RandomState = random == 0 ? 1u : random,
             TrailPool = spec.Trails is { } trailSpec ? new ParticleTrailPool(spec, trailSpec, Hash(random ^ 0x517CC1B7u)) : null,
@@ -485,7 +502,7 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
 
     private void Insert(int id, Emitter emitter)
     {
-        emitter.Group = GroupOf(emitter.Spec);
+        emitter.Group = GroupOf(emitter.Spec, emitter.Mesh);
         emitters.Add(id, emitter);
         emitterIds.Add(id);
         reservedCapacity += emitter.Spec.MaxParticles;
@@ -496,6 +513,7 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         Reserve(back, next);
     }
 
+    // Reserves quad geometry per particle; mesh particles grow the outputs to their live size in BuildBatch.
     private static void Reserve(FrameOutput output, int particleCapacity)
     {
         int minVertices = checked(particleCapacity * 4);
@@ -585,6 +603,8 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         (front, back) = (back, front);
         active = front.HasActiveWork;
         DrainReclaimed();
+        if (front.SkippedMeshEmitters > 0 && L1MeshBudget.ShouldWarn(ref lastMeshBudgetWarningMs, Environment.TickCount64))
+            Verse.Log.Warning($"[RimLumen] L1 Mesh particles need {front.MeshDemandVertices} vertices / {front.MeshDemandIndices} indices this frame, over the budget of {L1MeshBudget.Vertices} / {L1MeshBudget.Indices}; {front.SkippedMeshEmitters} Mesh emitter(s) are not drawn this frame (warned at most every {L1MeshBudget.WarningCooldownMs / 1000} s).");
     }
 
     private void DrainReclaimed()
@@ -593,37 +613,52 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         reclaimed.Clear();
     }
 
-    // Ensures: removes from the published batch every quad and trail strip owned by an emitter that an applied
-    //          immediate release removed after that batch was simulated; sub-batches left empty are dropped.
+    // Ensures: removes from the published batch every particle mesh and trail strip owned by an emitter that an
+    //          applied immediate release removed after that batch was simulated; sub-batches left empty are dropped
+    //          and the surviving particle slots are compacted with their owners.
     private void DropReleased()
     {
         if (droppedIds.Count == 0) return;
         FrameOutput output = front;
         foreach (int id in droppedIds)
             if (output.LiveCounts.Remove(id, out int count)) output.ParticleCount -= count;
-        int quadIndices = output.QuadCount * 6, write = 0, trail = 0;
+        int particleBatches = output.ParticleBatches.Count, write = 0, slot = 0, trail = 0;
         keptBatches.Clear();
-        foreach (L1SubBatch batch in output.SubBatches)
+        keptParticleBatches.Clear();
+        keptTrailOwners.Clear();
+        for (int b = 0; b < output.SubBatches.Count; b++)
         {
-            int start = write;
-            if (batch.IndexStart < quadIndices)
+            L1SubBatch batch = output.SubBatches[b];
+            int start = write, firstSlot = slot;
+            if (b < particleBatches)
             {
-                for (int quad = batch.IndexStart / 6, end = (batch.IndexStart + batch.IndexCount) / 6; quad < end; quad++)
+                (int from, int stride) = output.ParticleBatches[b];
+                for (int j = 0, end = batch.IndexCount / stride; j < end; j++)
                 {
-                    if (droppedIds.Contains(output.QuadOwners[quad])) continue;
-                    output.Indices.AsSpan(quad * 6, 6).CopyTo(output.Indices.AsSpan(write, 6));
-                    write += 6;
+                    int owner = output.QuadOwners[from + j];
+                    if (droppedIds.Contains(owner)) continue;
+                    output.Indices.AsSpan(batch.IndexStart + j * stride, stride).CopyTo(output.Indices.AsSpan(write, stride));
+                    output.QuadOwners[slot++] = owner;
+                    write += stride;
                 }
+                if (write > start) keptParticleBatches.Add((firstSlot, stride));
             }
-            else if (!droppedIds.Contains(output.TrailOwners[trail++]))
+            else
             {
+                int owner = output.TrailOwners[trail++];
+                if (droppedIds.Contains(owner)) continue;
                 output.Indices.AsSpan(batch.IndexStart, batch.IndexCount).CopyTo(output.Indices.AsSpan(write));
                 write += batch.IndexCount;
+                keptTrailOwners.Add(owner);
             }
             if (write > start) keptBatches.Add(batch with { IndexStart = start, IndexCount = write - start });
         }
         output.SubBatches.Clear();
         output.SubBatches.AddRange(keptBatches);
+        output.ParticleBatches.Clear();
+        output.ParticleBatches.AddRange(keptParticleBatches);
+        output.TrailOwners.Clear();
+        output.TrailOwners.AddRange(keptTrailOwners);
         output.IndexCount = write;
         if (write == 0) output.VertexCount = 0;
         droppedIds.Clear();
@@ -752,9 +787,12 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         {
             output.VertexCount = 0;
             output.IndexCount = 0;
-            output.QuadCount = 0;
             output.SubBatches.Clear();
+            output.ParticleBatches.Clear();
             output.TrailOwners.Clear();
+            output.MeshDemandVertices = 0;
+            output.MeshDemandIndices = 0;
+            output.SkippedMeshEmitters = 0;
         }
         output.ParticleCount = particleCount;
         output.LiveCounts.Clear();
@@ -939,16 +977,43 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         return position.Y < SpacePlaneTransform.GroundY && velocity.Y < 0f;
     }
 
-    private int GroupOf(EmitterSpec spec)
+    private int GroupOf(EmitterSpec spec, LumenMeshGeometry? mesh)
     {
-        var key = (spec.TextureKey, spec.BlendMode, spec.SoftParticleFadeDistance, spec.MaterialTint, spec.ColorSpace);
+        var key = (spec.TextureKey, spec.BlendMode, spec.SoftParticleFadeDistance, spec.MaterialTint, spec.ColorSpace,
+            mesh?.VertexCount ?? 4, mesh?.IndexCount ?? 6);
         if (groupIds.TryGetValue(key, out int group)) return group;
         group = groupKeys.Count;
         groupIds.Add(key, group);
         groupKeys.Add(key);
         Array.Resize(ref groupCounts, group + 1);
         Array.Resize(ref groupCursors, group + 1);
+        Array.Resize(ref groupVertexCursors, group + 1);
+        Array.Resize(ref groupIndexCursors, group + 1);
         return group;
+    }
+
+    // Ensures: appends one particle's mesh at the cursors: vertex v at center + axisX*v.X + axisY*v.Y + axisZ*v.Z, mesh
+    //          UV remapped into the flipbook tile at tileOrigin, and the radial attribute at the disc centre so an
+    //          untextured mesh draws solid.
+    private static void WriteMesh(LumenMeshGeometry mesh, Vector3 center, Vector3 axisX, Vector3 axisY, Vector3 axisZ,
+        Vector2 tileOrigin, Vector2 tileSize, Vector4 color, float gain, Vector2 mask,
+        ParticleVertex[] vertices, ref int vertexCursor, uint[] indices, ref int indexCursor)
+    {
+        ReadOnlySpan<Vector3> positions = mesh.Positions;
+        ReadOnlySpan<Vector2> uvs = mesh.Uvs;
+        var discCentre = new Vector2(0.5f);
+        int baseVertex = vertexCursor;
+        for (int v = 0; v < positions.Length; v++)
+        {
+            Vector3 p = positions[v];
+            vertices[baseVertex + v] = new(center + axisX * p.X + axisY * p.Y + axisZ * p.Z,
+                tileOrigin + uvs[v] * tileSize, color, discCentre, gain, mask);
+        }
+        ReadOnlySpan<int> meshIndices = mesh.Indices;
+        for (int i = 0; i < meshIndices.Length; i++)
+            indices[indexCursor + i] = (uint)(baseVertex + meshIndices[i]);
+        vertexCursor += positions.Length;
+        indexCursor += meshIndices.Length;
     }
 
     private void ApplyForces(ref CpuParticle particle, Emitter emitter, float dt)
@@ -972,10 +1037,13 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
     private void BuildBatch(in FrameInput input, FrameOutput output)
     {
         output.SubBatches.Clear();
+        output.ParticleBatches.Clear();
         output.TrailOwners.Clear();
         output.VertexCount = 0;
         output.IndexCount = 0;
-        output.QuadCount = 0;
+        output.MeshDemandVertices = 0;
+        output.MeshDemandIndices = 0;
+        output.SkippedMeshEmitters = 0;
         int activeMapIndex = input.ActiveMapIndex;
 
         bool hasLiveTrails = false;
@@ -990,36 +1058,54 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
         }
         if (particleCount == 0 && !hasLiveTrails) return;
 
-        int offset = 0;
+        int offset = 0, vertexTotal = 0, indexTotal = 0;
         if (particleCount > 0)
         {
             // LiveCount is kept in step with particles[], so per-group sizes need no extra particle pass.
             Array.Clear(groupCounts);
+            long meshVertices = 0, meshIndices = 0;
             foreach (int id in emitterIds)
             {
                 var owner = emitters[id];
+                owner.SkipGeometry = false;
                 if (activeMapIndex >= 0 && owner.MapIndex >= 0 && owner.MapIndex != activeMapIndex) continue;
+                if (owner.Mesh is { } mesh && owner.LiveCount > 0)
+                {
+                    long demandVertices = (long)owner.LiveCount * mesh.VertexCount, demandIndices = (long)owner.LiveCount * mesh.IndexCount;
+                    output.MeshDemandVertices += demandVertices;
+                    output.MeshDemandIndices += demandIndices;
+                    if (!L1MeshBudget.TryAdmit(ref meshVertices, ref meshIndices, demandVertices, demandIndices))
+                    {
+                        owner.SkipGeometry = true;
+                        output.SkippedMeshEmitters++;
+                        continue;
+                    }
+                }
                 groupCounts[owner.Group] += owner.LiveCount;
             }
 
             for (int group = 0; group < groupCounts.Length; group++)
             {
                 groupCursors[group] = offset;
+                groupVertexCursors[group] = vertexTotal;
+                groupIndexCursors[group] = indexTotal;
                 int count = groupCounts[group];
+                var (textureKey, blendMode, softFade, tint, colorSpace, vertexStride, indexStride) = groupKeys[group];
                 if (count > 0)
                 {
-                    var (textureKey, blendMode, softFade, tint, colorSpace) = groupKeys[group];
-                    output.SubBatches.Add(new L1SubBatch(textureKey, blendMode, offset * 6, count * 6, softFade)
+                    output.SubBatches.Add(new L1SubBatch(textureKey, blendMode, indexTotal, count * indexStride, softFade)
                         { MaterialTint = tint, ColorSpace = colorSpace });
+                    output.ParticleBatches.Add((offset, indexStride));
                 }
 
                 offset += count;
+                vertexTotal = checked(vertexTotal + count * vertexStride);
+                indexTotal = checked(indexTotal + count * indexStride);
             }
         }
-        RibbonStripGeometry.EnsureStripCapacity(offset * 4, offset * 6, ref output.Vertices, ref output.Indices);
-        output.VertexCount = offset * 4;
-        output.IndexCount = offset * 6;
-        output.QuadCount = offset;
+        RibbonStripGeometry.EnsureStripCapacity(vertexTotal, indexTotal, ref output.Vertices, ref output.Indices);
+        output.VertexCount = vertexTotal;
+        output.IndexCount = indexTotal;
         ParticleVertex[] vertices = output.Vertices;
         uint[] indices = output.Indices;
 
@@ -1046,9 +1132,27 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
                 position = Vector3.Transform(position, emitter.Transform.World);
                 velocity = Vector3.TransformNormal(velocity, emitter.Transform.World);
             }
+            Vector3 worldVelocity = velocity;
             CameraBillboardBasis.ProjectToDisplay(emitter.IsVertical3D, isTopDown2D, yScaleRatio, groundUp,
                 spec.WorldSpaceSimulation ? particle.SpawnAnchorXZ : CameraBillboardBasis.NodeGroundXZ(emitter.Transform.World),
                 vanillaMoteY, ref position, ref velocity);
+            float u0 = (float)(particle.FlipbookFrame % spec.FlipbookTilesX) / spec.FlipbookTilesX;
+            // Vanilla MeshMakerPlanes.NewPlaneMesh has uv (0,1) at +Z (v=1 is image top);
+            // RimUnity ParticleSystemRenderer.cs TextureSheet uses 1f - (row+1)/numTilesY.
+            float v0 = 1f - (float)(particle.FlipbookFrame / spec.FlipbookTilesX + 1) / spec.FlipbookTilesY;
+            if (activeMapIndex >= 0 && emitter.MapIndex >= 0 && emitter.MapIndex != activeMapIndex || emitter.SkipGeometry) continue;
+            int slot = groupCursors[emitter.Group]++;
+            output.QuadOwners[slot] = particle.EmitterId;
+            Vector2 mask = CameraBillboardBasis.DepthMaskAttribute(isTopDown2D, emitter.DepthReferenceZ, input.NorthBehindLift);
+            if (emitter.Mesh is { } mesh)
+            {
+                ParticleMeshMath.Basis(spec.MeshAlignment, cameraRight, cameraUp, yScaleRatio, emitter.IsVertical3D, isTopDown2D,
+                    groundUp, emitter.Transform.Rotation, worldVelocity, out Vector3 axisX, out Vector3 axisY, out Vector3 axisZ);
+                WriteMesh(mesh, position, axisX * particle.Size, axisY * particle.Size, axisZ * particle.Size,
+                    new Vector2(u0, v0), new Vector2(1f / spec.FlipbookTilesX, 1f / spec.FlipbookTilesY), particle.Color, gain, mask,
+                    vertices, ref groupVertexCursors[emitter.Group], indices, ref groupIndexCursors[emitter.Group]);
+                continue;
+            }
             Vector3 right = cameraRight, up = cameraUp;
             float halfWidth = particle.Size * 0.5f, halfHeight = halfWidth;
             if (spec.BillboardMode == LumenBillboardMode.Horizontal)
@@ -1074,16 +1178,10 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
             }
             right *= halfWidth;
             up *= halfHeight;
-            float u0 = (float)(particle.FlipbookFrame % spec.FlipbookTilesX) / spec.FlipbookTilesX;
-            // Vanilla MeshMakerPlanes.NewPlaneMesh has uv (0,1) at +Z (v=1 is image top);
-            // RimUnity ParticleSystemRenderer.cs TextureSheet uses 1f - (row+1)/numTilesY.
-            float v0 = 1f - (float)(particle.FlipbookFrame / spec.FlipbookTilesX + 1) / spec.FlipbookTilesY;
             float u1 = u0 + 1f / spec.FlipbookTilesX, v1 = v0 + 1f / spec.FlipbookTilesY;
-            if (activeMapIndex >= 0 && emitter.MapIndex >= 0 && emitter.MapIndex != activeMapIndex) continue;
-            int slot = groupCursors[emitter.Group]++;
-            output.QuadOwners[slot] = particle.EmitterId;
-            int vertex = slot * 4, index = slot * 6;
-            Vector2 mask = CameraBillboardBasis.DepthMaskAttribute(isTopDown2D, emitter.DepthReferenceZ, input.NorthBehindLift);
+            int vertex = groupVertexCursors[emitter.Group], index = groupIndexCursors[emitter.Group];
+            groupVertexCursors[emitter.Group] += 4;
+            groupIndexCursors[emitter.Group] += 6;
             vertices[vertex] = new(position - right - up, new Vector2(u0, v0), particle.Color, Vector2.Zero, gain, mask);
             vertices[vertex + 1] = new(position + right - up, new Vector2(u1, v0), particle.Color, Vector2.UnitX, gain, mask);
             vertices[vertex + 2] = new(position + right + up, new Vector2(u1, v1), particle.Color, Vector2.One, gain, mask);
@@ -1157,5 +1255,34 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
                 output.TrailOwners.Add(id);
             }
         }
+    }
+}
+
+// Mesh geometry one L1 batch may hold across all emitters. Waylith uploads the batch with int byte counts: 56-byte
+// ParticleVertex and 4-byte indices allow int.MaxValue / 56 = 38,347,922 vertices and int.MaxValue / 4 = 536,870,911
+// indices. The budget is 64 emitters at the per-emitter asset limits, about 1/9 and 1/32 of those, which leaves the
+// rest for quads, trails and the batch arrays' 2x growth (RibbonStripGeometry.EnsureStripCapacity).
+internal static class L1MeshBudget
+{
+    public const long Vertices = 64L * LumenMeshGeometry.MaxEmitterVertices;
+    public const long Indices = 64L * LumenMeshGeometry.MaxEmitterIndices;
+    public const long WarningCooldownMs = 10_000;
+
+    // Ensures: true and adds the demand to the running totals when both stay within the budget; false and leaves
+    //          them unchanged otherwise, so a later, smaller emitter can still fit.
+    public static bool TryAdmit(ref long vertices, ref long indices, long demandVertices, long demandIndices)
+    {
+        if (vertices + demandVertices > Vertices || indices + demandIndices > Indices) return false;
+        vertices += demandVertices;
+        indices += demandIndices;
+        return true;
+    }
+
+    // Ensures: true, recording nowMs, for the first warning and once WarningCooldownMs passed since the last one.
+    public static bool ShouldWarn(ref long? lastWarningMs, long nowMs)
+    {
+        if (lastWarningMs is long last && nowMs - last < WarningCooldownMs) return false;
+        lastWarningMs = nowMs;
+        return true;
     }
 }

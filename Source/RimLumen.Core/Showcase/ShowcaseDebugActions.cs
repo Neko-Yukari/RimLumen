@@ -31,6 +31,14 @@ public static class ShowcaseDebugActions
         ShowcaseTrailerSession.TryStart(map);
     }
 
+    [DebugAction("RimLumen", "Toggle Mesh Particle Demo", allowedGameStates = AllowedGameStates.PlayingOnMap)]
+    public static void ToggleMeshParticleDemo()
+    {
+        Map? map = Find.CurrentMap;
+        if (map is null) return;
+        ShowcaseMeshDemo.Toggle(map);
+    }
+
     [DebugAction("RimLumen", "Toggle L2 Force Arrows", allowedGameStates = AllowedGameStates.PlayingOnMap)]
     public static void ToggleForceArrows() => ShowcaseForceArrows.SetEnabled(!ShowcaseForceArrows.Enabled);
 

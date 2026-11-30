@@ -10,6 +10,7 @@ using RimLumen.Core.Assets;
 using RimLumen.Core.Contracts;
 using RimLumen.Core.Rendering;
 using Waylith;
+using Waylith.Graphics.Meshes;
 using Waylith.Rendering;
 using Waylith.Rendering.Compute;
 
@@ -116,6 +117,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
             // Only the frame slot is prepared here; emitter/curve contents are uploaded by the render
             // thread when it records the simulation (first-frame markers and clear rows live there).
             ParticleGpuFrame gpu = FrameSlot(snapshot, hasTrailWork);
+            drawResources!.PrepareMeshes(snapshot, snapshot.Context.FrameIndex);
             for (int i = 0; i < snapshot.Emitters.Length; i++)
             {
                 ParticleEmitterFrame emitter = snapshot.Emitters[i];
@@ -701,6 +703,13 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
             {
                 application!.Device.WaitIdle();
                 ReleaseGpu(application.Device);
+                // Mesh.Dispose edits the main thread's draw-item caches, so this render-thread event never runs it.
+                Mesh[] idleMeshes = drawResources!.TakeMeshes();
+                if (idleMeshes.Length != 0)
+                    application.FrameRenderer.RenderToMainThread.Enqueue(() =>
+                    {
+                        foreach (Mesh mesh in idleMeshes) mesh.Dispose();
+                    });
             }
             ClearPendingGpuState();
             application!.FrameRenderer.RenderThreadFrameStarting -= ReleaseOnFrameStart;

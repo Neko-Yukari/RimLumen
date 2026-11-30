@@ -48,6 +48,7 @@ internal struct GpuEmitterParams
     public uint SourceLinkCount;
     public uint StateSlot;
     public uint EmitEvents;
+    public Vector4 Mesh; // offset 480: LumenMeshAlignment, unused yzw (read only by ParticleMesh.vert.glsl)
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]

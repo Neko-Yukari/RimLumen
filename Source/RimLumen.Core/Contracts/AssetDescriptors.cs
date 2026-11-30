@@ -47,6 +47,21 @@ public enum LumenBillboardMode : byte
     Local = 5,
 }
 
+// Mesh-mode particle orientation; each maps mesh X/Y/Z to world axes before the display rule.
+// Horizontal (default): mesh X -> world +X, Y -> world +Z (north), Z -> world -Y, the Horizontal billboard basis.
+// Camera: the camera billboard axes, Z their cross product. Vertical: the Vertical billboard axes.
+// Local: the node's world rotation. Velocity: mesh +Z along the CURRENT velocity, +Y as close to world up as
+// possible; zero velocity keeps the world axes. Velocity equals Unity renderer.alignment = Velocity, not
+// shape.alignToDirection: an orientation fixed at birth is not supported.
+public enum LumenMeshAlignment : byte
+{
+    Camera = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Local = 3,
+    Velocity = 4,
+}
+
 public enum LumenShapeKind : byte
 {
     Point = 0,
@@ -254,8 +269,15 @@ public sealed class EmitterSpec
     // Camera, fixed-world-XZ Horizontal, velocity-aligned StretchedVelocity, Vertical or Local.
     // GroundXZ Vertical keeps world up: exactly overhead it is edge-on; use Vertical3D for
     // standing sprites in 2D. Local preserves geometric projection, including edge-on collapse.
-    // Mesh is deferred: L1 draws a camera quad and L2 rejects Mesh.
+    // Mesh draws MeshKey's registered geometry per particle (single mesh, uniform size, no per-particle rotation,
+    // no lighting): mesh units scale by the particle's full width, mesh UVs remap into the flipbook frame, and a
+    // mesh without TextureKey draws solid (no radial disc falloff). Under the straight-down 2D camera every
+    // alignment is transformed in 3D first and then flattened onto the mote layer (XZ footprint).
     public LumenBillboardMode BillboardMode { get; init; } = LumenBillboardMode.Camera;
+    // Mesh mode only: required LumenMeshRegistry key, resolved at the asset boundary; other modes reject it.
+    public string? MeshKey { get; init; }
+    // Mesh mode only; other modes must leave the default.
+    public LumenMeshAlignment MeshAlignment { get; init; } = LumenMeshAlignment.Horizontal;
     // Seconds: stretched height = current full width * LengthScale + world speed * this factor.
     public float VelocityStretchFactor { get; init; }
     // Dimensionless stretched-height scale; does not change width.

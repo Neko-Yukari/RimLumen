@@ -139,6 +139,8 @@ public sealed partial class LumenEffectDef : Def
     private static EmitterSpec ToEmitterSpec(LumenEmitterXml xml, string nodeName, string path)
     {
         xml.RejectLegacyFields(path + ".emitter");
+        if (xml.billboardMode != LumenBillboardMode.Mesh && xml.meshAlignment is not null)
+            throw LumenAssetRules.MeshFieldOutsideMesh(path + ".emitter.meshAlignment");
         var emitter = new EmitterSpec
         {
             Name = string.IsNullOrEmpty(xml.name) ? nodeName : xml.name!,
@@ -191,6 +193,8 @@ public sealed partial class LumenEffectDef : Def
             FlipbookCycles = xml.flipbookCycles,
             BlendMode = xml.blendMode,
             BillboardMode = xml.billboardMode,
+            MeshKey = xml.meshKey,
+            MeshAlignment = xml.meshAlignment ?? LumenMeshAlignment.Horizontal,
             VelocityStretchFactor = xml.velocityStretchFactor,
             LengthScale = xml.lengthScale,
             SoftParticleFadeDistance = xml.softParticleFadeDistance,
@@ -354,9 +358,29 @@ public sealed class LumenEmitterXml
     private string? startColorLinear = null;
     private string? bloomWeight = null;
     private string? hdrMultiplier = null;
+    // Shuriken mesh features v1 rejects by name (LumenAssetRules.UnsupportedMeshFeatures).
+    private List<string>? meshes = null;
+    private List<string>? meshWeights = null;
+    private string? meshDistribution = null;
+    private string? pivot = null;
+    private string? flip = null;
+    private string? startSize3D = null;
+    private string? startRotation3D = null;
+    private string? rotationOverLifetime = null;
 
     internal void RejectLegacyFields(string path)
     {
+        LumenAssetRules.RejectUnsupportedMeshFeatures(path, key => key switch
+        {
+            "meshes" => meshes is not null,
+            "meshWeights" => meshWeights is not null,
+            "meshDistribution" => meshDistribution is not null,
+            "pivot" => pivot is not null,
+            "flip" => flip is not null,
+            "startSize3D" => startSize3D is not null,
+            "startRotation3D" => startRotation3D is not null,
+            _ => rotationOverLifetime is not null,
+        });
         if (bloomWeight is not null)
             throw new InvalidDataException($"{path}: 'bloomWeight' was removed.");
         if (hdrMultiplier is not null)
@@ -383,6 +407,9 @@ public sealed class LumenEmitterXml
     public float sphericalDirectionAmount;
     public float randomPositionAmount;
     public LumenBillboardMode billboardMode = LumenBillboardMode.Camera;
+    // billboardMode Mesh only: required LumenMeshRegistry key, and the orientation (absent = Horizontal).
+    public string? meshKey;
+    public LumenMeshAlignment? meshAlignment;
     public float velocityStretchFactor;
     public float lengthScale = 1f;
     public LumenBlendMode blendMode = LumenBlendMode.Additive;
@@ -673,6 +700,36 @@ internal static partial class LumenAssetRules
             throw new InvalidDataException($"{path}: must be finite and >= 0, got {value}.");
     }
 
+    // Shuriken mesh features outside v1 Mesh particles (single mesh, uniform size, no rotation, no pivot or flip).
+    private static readonly (string Key, string Feature)[] UnsupportedMeshFeatures =
+    {
+        ("meshes", "a mesh list (multiple meshes)"),
+        ("meshWeights", "mesh weights"),
+        ("meshDistribution", "mesh distribution"),
+        ("pivot", "mesh pivot"),
+        ("flip", "mesh flip (flip.z)"),
+        ("startSize3D", "per-axis startSize3D"),
+        ("startRotation3D", "startRotation3D"),
+        ("rotationOverLifetime", "rotationOverLifetime"),
+    };
+
+    internal static void RejectUnsupportedMeshFeatures(string path, Func<string, bool> present)
+    {
+        foreach ((string key, string feature) in UnsupportedMeshFeatures)
+            if (present(key))
+                throw new InvalidDataException($"{path}.{key}: {feature} is not supported; Mesh particles draw one mesh at uniform size without rotation.");
+    }
+
+    internal static InvalidDataException MeshFieldOutsideMesh(string fieldPath)
+        => new($"{fieldPath}: only valid with billboardMode Mesh.");
+
+    private static void CheckEmitterMeshProduct(EmitterSpec emitter, int perParticle, string unit, int limit, string path)
+    {
+        long product = (long)emitter.MaxParticles * perParticle;
+        if (product > limit)
+            throw new InvalidDataException($"{path}.maxParticles: {emitter.MaxParticles} particles × {perParticle} mesh {unit} of '{emitter.MeshKey}' = {product}, over the per-emitter limit of {limit}; reduce maxParticles or the face count.");
+    }
+
     private static void ValidateEmitter(EmitterSpec emitter, string path)
     {
         if (emitter.MaxParticles <= 0)
@@ -724,9 +781,22 @@ internal static partial class LumenAssetRules
         ValidateEnum(emitter.Shape, path + ".shape");
         ValidateEnum(emitter.BlendMode, path + ".blendMode");
         ValidateEnum(emitter.BillboardMode, path + ".billboardMode");
-        // Neither particle tier renders a mesh per particle yet; reject instead of drawing a camera quad.
+        ValidateEnum(emitter.MeshAlignment, path + ".meshAlignment");
         if (emitter.BillboardMode == LumenBillboardMode.Mesh)
-            throw new InvalidDataException($"{path}.billboardMode: Mesh billboards are not supported yet; use Camera, Horizontal, Vertical, Local or StretchedVelocity.");
+        {
+            // No fallback mesh: a missing or unregistered key rejects the asset.
+            if (string.IsNullOrEmpty(emitter.MeshKey))
+                throw new InvalidDataException($"{path}.meshKey: required when billboardMode is Mesh; register the geometry with LumenMeshRegistry.Register first.");
+            if (!LumenMeshRegistry.TryGetRegistered(emitter.MeshKey, out LumenMeshGeometry? geometry))
+                throw new InvalidDataException($"{path}.meshKey: '{emitter.MeshKey}' is not registered in LumenMeshRegistry; register it before this asset loads.");
+            // Every tier: an L2 emitter falls back to L1, which expands each particle's vertices and indices.
+            CheckEmitterMeshProduct(emitter, geometry.VertexCount, "vertices", LumenMeshGeometry.MaxEmitterVertices, path);
+            CheckEmitterMeshProduct(emitter, geometry.IndexCount, "indices", LumenMeshGeometry.MaxEmitterIndices, path);
+        }
+        else if (emitter.MeshKey is not null)
+            throw MeshFieldOutsideMesh(path + ".meshKey");
+        else if (emitter.MeshAlignment != LumenMeshAlignment.Horizontal)
+            throw MeshFieldOutsideMesh(path + ".meshAlignment");
 
         ValidateCurve(emitter.SizeOverLifetime, path + ".sizeOverLifetime", normalized: true);
         ValidateGradient(emitter.ColorOverLifetime, path + ".colorOverLifetime");
@@ -944,7 +1014,7 @@ public static partial class LumenJsonAssetLoader
         "randomDirectionAmount", "sphericalDirectionAmount", "randomPositionAmount", "startLifetime", "startLifetimeMin", "startLifetimeMax",
         "startSpeed", "startSpeedMin", "startSpeedMax", "startSize", "startSizeMin", "startSizeMax",
         "startColor", "colorSpace", "materialTint", "sizeOverLifetime", "colorOverLifetime", "forceFields", "textureKey",
-        "flipbookTilesX", "flipbookTilesY", "flipbookCycles", "blendMode", "billboardMode",
+        "flipbookTilesX", "flipbookTilesY", "flipbookCycles", "blendMode", "billboardMode", "meshKey", "meshAlignment",
         "velocityStretchFactor", "lengthScale", "softParticleFadeDistance", "hdrIntensity",
         "preferredTier", "killBelowFloor", "environmentChannels", "environmentForceScale", "collision", "subEmitters", "trails",
     };
@@ -1015,7 +1085,13 @@ public static partial class LumenJsonAssetLoader
         }
 
         var scope = new JsonScope(element, path);
+        LumenAssetRules.RejectUnsupportedMeshFeatures(path, scope.Has);
         scope.Check(EmitterProperties);
+        LumenBillboardMode billboardMode = scope.Enum("billboardMode", LumenBillboardMode.Camera);
+        if (billboardMode != LumenBillboardMode.Mesh && scope.Has("meshKey"))
+            throw LumenAssetRules.MeshFieldOutsideMesh(path + ".meshKey");
+        if (billboardMode != LumenBillboardMode.Mesh && scope.Has("meshAlignment"))
+            throw LumenAssetRules.MeshFieldOutsideMesh(path + ".meshAlignment");
         float? lifetime = scope.OptionalFloat("startLifetime");
         float? speed = scope.OptionalFloat("startSpeed");
         float? size = scope.OptionalFloat("startSize");
@@ -1069,7 +1145,9 @@ public static partial class LumenJsonAssetLoader
             FlipbookTilesY = scope.Int("flipbookTilesY", 1),
             FlipbookCycles = scope.Float("flipbookCycles", 1f),
             BlendMode = scope.Enum("blendMode", LumenBlendMode.Additive),
-            BillboardMode = scope.Enum("billboardMode", LumenBillboardMode.Camera),
+            BillboardMode = billboardMode,
+            MeshKey = scope.String("meshKey", null),
+            MeshAlignment = scope.Enum("meshAlignment", LumenMeshAlignment.Horizontal),
             VelocityStretchFactor = scope.Float("velocityStretchFactor", 0f),
             LengthScale = scope.Float("lengthScale", 1f),
             SoftParticleFadeDistance = scope.Float("softParticleFadeDistance", 0.5f),
@@ -1607,7 +1685,10 @@ public static partial class LumenJsonAssetLoader
                 return fromNumber;
             }
 
-            if (value.ValueKind == JsonValueKind.String && System.Enum.TryParse(value.GetString(), ignoreCase: true, out TEnum parsed))
+            // Enum.TryParse ORs comma-separated names; only [Flags] enums accept that form.
+            if (value.ValueKind == JsonValueKind.String
+                && (!value.GetString()!.Contains(',') || typeof(TEnum).IsDefined(typeof(FlagsAttribute), false))
+                && System.Enum.TryParse(value.GetString(), ignoreCase: true, out TEnum parsed))
             {
                 return parsed;
             }

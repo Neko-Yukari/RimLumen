@@ -294,7 +294,7 @@ public static class ParticleShaderTests
     {
         string source = Read("ParticleTypes.glsl");
         CheckStruct<GpuParticle>(source, 64);
-        CheckStruct<GpuEmitterParams>(source, 480);
+        CheckStruct<GpuEmitterParams>(source, 496);
         CheckStruct<GpuSubEvent>(source, 48);
         CheckStruct<GpuSubLink>(source, 32);
         CheckStruct<GpuForceField>(source, 48);
@@ -563,6 +563,27 @@ public static class ParticleShaderTests
             $"Expected a precompiled override naming the registry key and both stages; OriginalProgram={kind.OriginalProgram}, reason={reason ?? "<null>"}.");
     });
 
+    // The mesh vector is appended at 480 in the compiled emitter rows of the simulation and the mesh vertex shader,
+    // and every earlier member keeps its offset.
+    [LumenFact]
+    public static void CompiledEmitterRowsAppendTheMeshVectorAt480() => WithRuntimeSlang(_ =>
+    {
+        uint[] expected = { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 384, 400, 416, 432,
+            448, 452, 456, 460, 464, 468, 472, 476, 480 };
+        foreach ((string file, RuntimeShaderStage stage) in new[] { ("ParticleSim.comp.glsl", RuntimeShaderStage.Compute), ("ParticleMesh.vert.glsl", RuntimeShaderStage.Vertex) })
+        {
+            List<uint[]> instructions = Instructions(Compile(file, stage));
+            uint array = instructions.Single(x => x[0] == 71 && x.Length == 4 && x[2] == 6 && x[3] == 496)[1];
+            uint row = instructions.Single(x => x[0] == 29 && x[1] == array)[2];
+            uint[] offsets = Enumerable.Range(0, instructions.Single(x => x[0] == 30 && x[1] == row).Length - 2)
+                .Select(member => instructions.Single(x => x[0] == 72 && x[1] == row && x[2] == (uint)member && x[3] == 35)[4]).ToArray();
+            Console.WriteLine($"[SPIR-V] {file} GpuEmitterParams offsets: {string.Join(",", offsets)}");
+            Require(offsets.SequenceEqual(expected), $"{file}: emitter row member offsets differ from the C# layout.");
+            uint[] mesh = instructions.Single(x => x[0] == 23 && x[1] == instructions.Single(m => m[0] == 30 && m[1] == row)[2 + 30]);
+            Require(mesh[3] == 4, $"{file}: the member at 480 must be a vec4.");
+        }
+    });
+
     [LumenFact]
     public static void RuntimeSlangCompilesAllStagesAndPreservesStorageStrides() => WithRuntimeSlang(_ => CompileAndCheckStorageStrides());
 
@@ -578,7 +599,7 @@ public static class ParticleShaderTests
             && compute.Contains("lumenAccumulateFieldForce(emitter, field, position, term, drag);", StringComparison.Ordinal),
             "Force arrows must split forces through the simulation's lumenAccumulateFieldForce.");
         var computeInstructions = Instructions(CompileFile("Showcase/LumenForceArrows.comp.glsl", RuntimeShaderStage.Compute, computePath));
-        foreach (uint stride in new uint[] { 64, 480, 48 })
+        foreach (uint stride in new uint[] { 64, 496, 48 })
             Require(HasArrayStride(computeInstructions, stride), $"Force-arrow compute SPIR-V missing {stride}-byte storage array stride.");
         string vertexPath = Path.Combine(directory, "LumenForceArrow.vert.glsl");
         string fragmentPath = Path.Combine(directory, "LumenForceArrow.frag.glsl");
@@ -645,6 +666,8 @@ public static class ParticleShaderTests
         ParticleMeshShaders l1 = ParticleMeshShaders.GetOrCreateL1();
         ParticleMeshShaders l2 = ParticleMeshShaders.GetOrCreateL2Billboard();
         ParticleMeshShaders l2Trail = ParticleMeshShaders.GetOrCreateL2Trail();
+        ParticleMeshShaders l2Mesh = ParticleMeshShaders.GetOrCreateL2Mesh();
+        Require(ReferenceEquals(l2Mesh, ParticleMeshShaders.GetOrCreateL2Mesh()), "L2 mesh shaders must reuse one singleton set.");
         Require(ReferenceEquals(l1, ParticleMeshShaders.GetOrCreateL1()), "L1 shaders must reuse one singleton set.");
         Require(ReferenceEquals(l2, ParticleMeshShaders.GetOrCreateL2Billboard()), "L2 billboard shaders must reuse one singleton set.");
         Require(ReferenceEquals(l2Trail, ParticleMeshShaders.GetOrCreateL2Trail()), "L2 trail shaders must reuse one singleton set.");
@@ -657,6 +680,9 @@ public static class ParticleShaderTests
             ("RimLumen.L2-additive", l2.Additive),
             ("RimLumen.L2-alpha", l2.Alpha),
             ("RimLumen.L2-premultiplied", l2.Premultiplied),
+            ("RimLumen.L2Mesh-additive", l2Mesh.Additive),
+            ("RimLumen.L2Mesh-alpha", l2Mesh.Alpha),
+            ("RimLumen.L2Mesh-premultiplied", l2Mesh.Premultiplied),
             ("RimLumen.L2Trail-additive", l2Trail.Additive),
             ("RimLumen.L2Trail-alpha", l2Trail.Alpha),
             ("RimLumen.L2Trail-premultiplied", l2Trail.Premultiplied),
@@ -677,6 +703,7 @@ public static class ParticleShaderTests
             ("Particles/L1ParticleQuad.frag.glsl", RuntimeShaderStage.Fragment),
             ("Particles/ParticleBillboard.vert.glsl", RuntimeShaderStage.Vertex),
             ("Particles/ParticleBillboard.frag.glsl", RuntimeShaderStage.Fragment),
+            ("Particles/ParticleMesh.vert.glsl", RuntimeShaderStage.Vertex),
             ("Particles/ParticleTrail.vert.glsl", RuntimeShaderStage.Vertex),
             ("Particles/ParticleTrail.frag.glsl", RuntimeShaderStage.Fragment),
         })
@@ -834,9 +861,9 @@ public static class ParticleShaderTests
         byte[] fragment = Compile("ParticleBillboard.frag.glsl", RuntimeShaderStage.Fragment);
         var computeInstructions = Instructions(compute);
         var vertexInstructions = Instructions(vertex);
-        foreach (uint stride in new uint[] { 64, 480, 48, 4, 16, 32 })
+        foreach (uint stride in new uint[] { 64, 496, 48, 4, 16, 32 })
             Require(HasArrayStride(computeInstructions, stride), $"Compute SPIR-V missing {stride}-byte storage array stride.");
-        foreach (uint stride in new uint[] { 64, 480, 32 })
+        foreach (uint stride in new uint[] { 64, 496, 32 })
             Require(HasArrayStride(vertexInstructions, stride), $"Vertex SPIR-V missing {stride}-byte storage array stride.");
         Require(computeInstructions.Any(x => x[0] == 16 && x.Length >= 6 && x[2] == 17 && x[3] == 64 && x[4] == 1 && x[5] == 1),
             "SPIR-V workgroup must be LocalSize 64,1,1.");
@@ -859,7 +886,7 @@ public static class ParticleShaderTests
         CompileFile("RimLumen/RimLumenSunShadowFadeTakeover.frag.glsl", RuntimeShaderStage.Fragment);
         CompileFile(LightPoolRenderer.CasterVertexFile, RuntimeShaderStage.Vertex);
         CompileFile(LightPoolRenderer.CasterFragmentFile, RuntimeShaderStage.Fragment);
-        Console.WriteLine("[SPIR-V] compute strides=64,480,48,4,16,32; vertex strides=64,480,32; LocalSize=64,1,1");
+        Console.WriteLine("[SPIR-V] compute strides=64,496,48,4,16,32; vertex strides=64,496,32; LocalSize=64,1,1");
     }
 
     private static void CheckUniforms(MaterialLayout layout)

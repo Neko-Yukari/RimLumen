@@ -223,13 +223,77 @@ public static class NativeAssetBoundarySuite
     }
 
     [LumenFact]
-    public static void MeshBillboardIsRejectedByBothParsersWithItsFieldPath()
+    public static void MeshModeRequiresARegisteredKeyInBothParsers()
     {
-        const string field = "node 0 ('root').emitter.billboardMode";
-        RejectJson("\"emitter\": { \"billboardMode\": \"Mesh\" }", field, "Mesh billboards are not supported");
+        const string field = "node 0 ('root').emitter.meshKey";
+        RejectJson("\"emitter\": { \"billboardMode\": \"Mesh\" }", field, "required when billboardMode is Mesh");
         RejectXml(new LumenNodeXml { name = "root", emitter = new LumenEmitterXml { billboardMode = LumenBillboardMode.Mesh } },
-            field, "Mesh billboards are not supported");
+            field, "required when billboardMode is Mesh");
+        RejectJson("\"emitter\": { \"billboardMode\": \"Mesh\", \"meshKey\": \"boundary.unregistered\" }", field, "is not registered");
+        RejectXml(new LumenNodeXml { name = "root", emitter = new LumenEmitterXml { billboardMode = LumenBillboardMode.Mesh, meshKey = "boundary.unregistered" } },
+            field, "is not registered");
     }
+
+    [LumenFact]
+    public static void RegisteredMeshParsesAlignmentInBothParsers()
+    {
+        LumenMeshRegistry.Register("boundary.triangle", new LumenMeshGeometry(
+            new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY }, new[] { Vector2.Zero, Vector2.UnitX, Vector2.UnitY }, new[] { 0, 1, 2 }));
+        EmitterSpec json = LumenJsonAssetLoader.Parse("""
+            { "nodes": [{ "name": "root", "emitter": { "billboardMode": "Mesh", "meshKey": "boundary.triangle", "meshAlignment": "Velocity" } }] }
+            """, "boundary").Nodes[0].Emitter!;
+        EmitterSpec xml = new LumenEffectDef { defName = "boundary", nodes = new List<LumenNodeXml> { new() { name = "root", emitter = new LumenEmitterXml
+            { billboardMode = LumenBillboardMode.Mesh, meshKey = "boundary.triangle" } } } }.ToEffectAsset().Nodes[0].Emitter!;
+        NativeTestData.Check(json.MeshKey == "boundary.triangle" && json.MeshAlignment == LumenMeshAlignment.Velocity,
+            $"JSON Mesh emitter: key={json.MeshKey}, alignment={json.MeshAlignment}.");
+        NativeTestData.Check(xml.MeshKey == "boundary.triangle" && xml.MeshAlignment == LumenMeshAlignment.Horizontal,
+            $"XML Mesh emitter without meshAlignment: key={xml.MeshKey}, alignment={xml.MeshAlignment}.");
+    }
+
+    [LumenFact]
+    public static void MeshFieldsOutsideMeshModeAndUnsupportedMeshFeaturesAreRejectedByName()
+    {
+        RejectJson("\"emitter\": { \"meshKey\": \"boundary.triangle\" }", "emitter.meshKey", "only valid with billboardMode Mesh");
+        RejectJson("\"emitter\": { \"meshAlignment\": \"Horizontal\" }", "emitter.meshAlignment", "only valid with billboardMode Mesh");
+        RejectXml(new LumenNodeXml { emitter = new LumenEmitterXml { meshAlignment = LumenMeshAlignment.Camera } },
+            "emitter.meshAlignment", "only valid with billboardMode Mesh");
+        RejectJson("\"emitter\": { \"billboardMode\": \"Mesh\", \"meshes\": [\"a\", \"b\"] }", "emitter.meshes", "a mesh list (multiple meshes) is not supported");
+        RejectJson("\"emitter\": { \"rotationOverLifetime\": 1 }", "emitter.rotationOverLifetime", "rotationOverLifetime is not supported");
+        RejectLegacyEmitterXml("startRotation3D", "startRotation3D is not supported");
+    }
+
+    [LumenFact]
+    public static void JsonExplicitNullMeshKeyOutsideMeshModeIsRejected()
+        => RejectJson("\"emitter\": { \"meshKey\": null }", "emitter.meshKey", "only valid with billboardMode Mesh");
+
+    [LumenFact]
+    public static void JsonCombinedEnumNamesAreRejectedForNonFlagsEnums()
+    {
+        RegisterDenseMesh();
+        RejectJson("\"emitter\": { \"billboardMode\": \"Mesh\", \"meshKey\": \"boundary.dense\", \"meshAlignment\": \"Horizontal, Vertical\" }",
+            "emitter.meshAlignment", "expected a LumenMeshAlignment name");
+    }
+
+    [LumenFact]
+    public static void MeshEmittersOverThePerEmitterVertexOrIndexLimitAreRejectedOnEveryTier()
+    {
+        RegisterDenseMesh();
+        LumenMeshRegistry.Register("boundary.wide", new LumenMeshGeometry(
+            new Vector3[LumenMeshGeometry.MaxVertices], new Vector2[LumenMeshGeometry.MaxVertices], new[] { 0, 1, 2 }));
+        foreach (string tier in new[] { "L1_NativeCpu", "L2_GpuCompute" })
+        {
+            string Emitter(string key, int maxParticles)
+                => $"\"emitter\": {{ \"preferredTier\": \"{tier}\", \"maxParticles\": {maxParticles}, \"billboardMode\": \"Mesh\", \"meshKey\": \"{key}\" }}";
+            // 64 x 1024 = 65,536 vertices and 64 x 4095 = 262,080 indices sit at or under the limits.
+            foreach (string key in new[] { "boundary.wide", "boundary.dense" })
+                LumenJsonAssetLoader.Parse($"{{ \"nodes\": [{{ \"name\": \"root\", {Emitter(key, 64)} }}] }}", "boundary");
+            RejectJson(Emitter("boundary.wide", 65), "emitter.maxParticles", "65 particles × 1024 mesh vertices of 'boundary.wide' = 66560, over the per-emitter limit of 65536; reduce maxParticles or the face count");
+            RejectJson(Emitter("boundary.dense", 65), "emitter.maxParticles", "65 particles × 4095 mesh indices of 'boundary.dense' = 266175, over the per-emitter limit of 262144");
+        }
+    }
+
+    private static void RegisterDenseMesh() => LumenMeshRegistry.Register("boundary.dense", new LumenMeshGeometry(
+        new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY }, new Vector2[3], new int[LumenMeshGeometry.MaxIndices - 1]));
 
     [LumenFact]
     public static void F8JsonForceStrengthIsRequiredAndNamesAsset()

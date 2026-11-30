@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using RimLumen.Core.Assets;
 using RimLumen.Core.Contracts;
 using RimLumen.Core.Rendering;
 using Waylith;
@@ -15,7 +16,8 @@ using Shader = Waylith.Rendering.Shader;
 
 namespace RimLumen.Core.ParticlesGpu;
 
-// L2 GPU particles are one static quad Mesh drawn once per instance through MeshBatchRenderer. Every
+// L2 GPU particles are one static quad Mesh (or, in Mesh mode, one static Mesh per registered geometry) drawn once
+// per instance through MeshBatchRenderer. Every
 // draw shares a cached Material per (texture, blend): per-draw arena vectors carry flags, camera axes
 // and material colour; emitter/particle/curve buffers arrive as InstancedDrawInfo storage bindings.
 // Main-thread only: it builds Mesh/Shader/Material objects and never touches a command buffer.
@@ -42,14 +44,20 @@ internal sealed class ParticleGpuDrawResources : IDisposable
 
     private readonly Mesh quad;
     private readonly ParticleMeshShaders shaders;
+    private readonly ParticleMeshShaders meshShaders;
+    // One static Mesh per particle geometry, retired like the materials once no capture has drawn it.
+    private readonly Dictionary<LumenMeshGeometry, CachedMesh> meshes = new();
+    private readonly List<LumenMeshGeometry> retiredMeshes = new();
     private readonly ParticleMeshShaders trailShaders;
     private readonly Mesh[] trailMeshes;
     private readonly int retirementAge;
     // Cached materials keep only static state (shader + textures); the emitter index is a per-draw
     // DrawProperty, so two emitters sharing a texture and blend share one material.
     private readonly Dictionary<(LumenBlendMode Blend, Texture Texture), CachedMaterial> materials = new();
+    private readonly Dictionary<(LumenBlendMode Blend, Texture Texture), CachedMaterial> meshMaterials = new();
     private readonly Dictionary<(LumenBlendMode Blend, Texture Texture), CachedMaterial> trailMaterials = new();
-    private readonly HashSet<(LumenBlendMode Blend, Texture Texture)> frameKeys = new();
+    // Distinct materials this capture across the billboard, mesh and trail caches.
+    private readonly HashSet<Material> frameMaterials = new();
     private readonly List<(LumenBlendMode Blend, Texture Texture)> retired = new();
     private bool overflowLogged;
     private bool disposed;
@@ -61,6 +69,7 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         trailMeshes = CreateAllStripMeshes();
         // The occlusion test lives in the fragment shader, so the pipeline runs without a depth test.
         shaders = ParticleMeshShaders.GetOrCreateL2Billboard();
+        meshShaders = ParticleMeshShaders.GetOrCreateL2Mesh();
         trailShaders = ParticleMeshShaders.GetOrCreateL2Trail();
     }
 
@@ -126,8 +135,9 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         float depthLift = CameraBillboardBasis.NorthBehindLift(vanillaMoteY);
         float linearBlendFlag = snapshot.Context.ColorBlendSpace == LumenColorBlendSpace.Linear ? 1f : 0f;
         RetireStale(materials, frameIndex);
+        RetireStale(meshMaterials, frameIndex);
         RetireStale(trailMaterials, frameIndex);
-        frameKeys.Clear();
+        frameMaterials.Clear();
         for (int i = 0; i < snapshot.Emitters.Length; i++)
         {
             ParticleEmitterFrame emitter = snapshot.Emitters[i];
@@ -136,8 +146,9 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             if (instances <= 0) continue;
             Texture texture = textures[i];
             bool present = texturePresent[i];
-            Material? material = MaterialFor(materials, shaders, "RimLumen.L2",
-                emitter.Blend, present ? texture : Texture2D.whiteTexture, sceneDepth, frameIndex);
+            Material? material = emitter.Mesh is null
+                ? MaterialFor(materials, shaders, "RimLumen.L2", emitter.Blend, present ? texture : Texture2D.whiteTexture, sceneDepth, frameIndex)
+                : MaterialFor(meshMaterials, meshShaders, "RimLumen.L2Mesh", emitter.Blend, present ? texture : Texture2D.whiteTexture, sceneDepth, frameIndex);
             if (material is null) continue;
             Span<DrawProperty> properties = arena.Allocate(8, out DrawPropertyRange range);
             PackCommonDrawProperties(properties, i, present, emitter.Blend, cameraRight, cameraUp, projectionPacked, depthUv,
@@ -146,7 +157,8 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             properties[7] = DrawProperty.Vector(ColorPropertyId,
                 new Vector4(emitter.ColorSpace == LumenColorSpace.Linear ? 1f : 0f, textureSrgb[i] ? 1f : 0f, linearBlendFlag, 0f));
             InstancedDrawInfo instancing = resources.DrawInstances(i, instances);
-            var command = new MeshDrawCommand(quad, material, range, Matrix4x4.Identity, 0,
+            Mesh drawn = emitter.Mesh is { } geometry ? meshes[geometry].Mesh : quad;
+            var command = new MeshDrawCommand(drawn, material, range, Matrix4x4.Identity, 0,
                 RimLumenRenderHost.LumenRenderPassId, instancing);
             FinalDrawItem? draw = maker.TryMake(in command, arena, UnityEngine.Shader.GlobalKeywordKey, queueOrder + i);
             if (draw is null) continue;
@@ -228,13 +240,13 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         Texture sceneDepth, ulong frameIndex)
     {
         var key = (blend, texture);
-        if (cache.TryGetValue(key, out CachedMaterial cached))
+        bool hit = cache.TryGetValue(key, out CachedMaterial cached);
+        if (hit)
         {
             cache[key] = cached with { LastUsedFrame = frameIndex };
-            frameKeys.Add(key);
-            return cached.Material;
+            if (frameMaterials.Contains(cached.Material)) return cached.Material;
         }
-        if (frameKeys.Count >= MaxActiveMaterials)
+        if (frameMaterials.Count >= MaxActiveMaterials)
         {
             if (!overflowLogged)
             {
@@ -242,6 +254,11 @@ internal sealed class ParticleGpuDrawResources : IDisposable
                 Verse.Log.Error($"[RimLumen] L2 particles need more than {MaxActiveMaterials} distinct materials in one frame; the remaining emitters are not drawn.");
             }
             return null;
+        }
+        if (hit)
+        {
+            frameMaterials.Add(cached.Material);
+            return cached.Material;
         }
         Shader shader = blend switch
         {
@@ -256,14 +273,13 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         // target rebuilds, and the engine re-resolves the descriptor when the allocation changes.
         material.SetTexture(SceneDepthPropertyId, sceneDepth);
         cache[key] = new CachedMaterial(material, frameIndex);
-        frameKeys.Add(key);
+        frameMaterials.Add(material);
         return material;
     }
 
     private void RetireStale(Dictionary<(LumenBlendMode Blend, Texture Texture), CachedMaterial> cache, ulong frameIndex)
     {
         if (cache.Count == 0) return;
-        retired.Clear();
         foreach (KeyValuePair<(LumenBlendMode Blend, Texture Texture), CachedMaterial> pair in cache)
             if (frameIndex >= pair.Value.LastUsedFrame && frameIndex - pair.Value.LastUsedFrame > (ulong)retirementAge)
                 retired.Add(pair.Key);
@@ -272,7 +288,83 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             cache[key].Material.Dispose();
             cache.Remove(key);
         }
+        retired.Clear();
     }
+
+    // Requires: main thread, before MeshDrawSubmission.CaptureFlushedSnapshot drains this frame's uploads.
+    // Ensures: every Mesh-mode emitter AppendDraws can draw (visible on the current map) has a cached Mesh whose upload
+    //          this frame's snapshot drains, so it draws in the same frame; geometries no capture used for
+    //          retirementAge frames are freed.
+    internal void PrepareMeshes(ParticleFrame snapshot, ulong frameIndex)
+    {
+        RetireStaleMeshes(frameIndex);
+        foreach (ParticleEmitterFrame emitter in snapshot.Emitters)
+        {
+            if (emitter.Mesh is not { } geometry || !emitter.IsVisibleOnMap(snapshot.Context.CurrentMapIndex)) continue;
+            meshes[geometry] = meshes.TryGetValue(geometry, out CachedMesh cached)
+                ? cached with { LastUsedFrame = frameIndex }
+                : new CachedMesh(CreateParticleMesh(geometry), frameIndex);
+        }
+    }
+
+    // Requires: GPU idle and no capture holds a draw of these meshes (the engine's idle release).
+    // Ensures: empties the mesh cache and hands the meshes to the caller, which disposes them on the main thread.
+    internal Mesh[] TakeMeshes()
+    {
+        var taken = new Mesh[meshes.Count];
+        int i = 0;
+        foreach (CachedMesh cached in meshes.Values) taken[i++] = cached.Mesh;
+        meshes.Clear();
+        return taken;
+    }
+
+    // Frame-safety as RetireStale: no in-flight frame references a mesh unused for more than retirementAge captures.
+    private void RetireStaleMeshes(ulong frameIndex)
+    {
+        if (meshes.Count == 0) return;
+        foreach (KeyValuePair<LumenMeshGeometry, CachedMesh> pair in meshes)
+            if (frameIndex >= pair.Value.LastUsedFrame && frameIndex - pair.Value.LastUsedFrame > (ulong)retirementAge)
+                retiredMeshes.Add(pair.Key);
+        foreach (LumenMeshGeometry key in retiredMeshes)
+        {
+            meshes[key].Mesh.Dispose();
+            meshes.Remove(key);
+        }
+        retiredMeshes.Clear();
+    }
+
+    // Position (mesh-local units) and TexCoord0 per vertex, matching ParticleMesh.vert.glsl.
+    private static Mesh CreateParticleMesh(LumenMeshGeometry geometry)
+    {
+        Mesh mesh = new() { DebugName = "RimLumen.L2ParticleMesh" };
+        MeshDataArray data = Mesh.AllocateWritableMeshData(1);
+        bool applied = false;
+        try
+        {
+            MeshData writable = data[0];
+            writable.SetVertexBufferParams(geometry.VertexCount, new[]
+            {
+                new VertexAttribute(VertexAttributeSemantic.Position, VertexAttributeFormat.Float32, 3, 0, 0),
+                new VertexAttribute(VertexAttributeSemantic.TexCoord0, VertexAttributeFormat.Float32, 2, 0, 12)
+            });
+            Span<MeshVertex> vertices = writable.GetVertexData<MeshVertex>().AsSpan();
+            for (int i = 0; i < vertices.Length; i++)
+                vertices[i] = new MeshVertex(geometry.Positions[i], geometry.Uvs[i]);
+            writable.SetIndexBufferParams(geometry.IndexCount, MeshIndexFormat.UInt32);
+            MemoryMarshal.Cast<int, uint>(geometry.Indices).CopyTo(writable.GetIndexData<uint>().AsSpan());
+            writable.subMeshCount = 1;
+            writable.SetSubMesh(0, new SubMesh(0, geometry.IndexCount));
+            Mesh.ApplyAndDisposeWritableMeshData(data, mesh);
+            applied = true;
+        }
+        finally
+        {
+            if (!applied) data.Dispose();
+        }
+        return mesh;
+    }
+
+    private readonly record struct MeshVertex(Vector3 Position, Vector2 Uv);
 
     private static Mesh CreateQuad()
     {
@@ -356,9 +448,11 @@ internal sealed class ParticleGpuDrawResources : IDisposable
     {
         foreach (CachedMaterial cached in materials.Values) cached.Material.Dispose();
         materials.Clear();
+        foreach (CachedMaterial cached in meshMaterials.Values) cached.Material.Dispose();
+        meshMaterials.Clear();
         foreach (CachedMaterial cached in trailMaterials.Values) cached.Material.Dispose();
         trailMaterials.Clear();
-        frameKeys.Clear();
+        frameMaterials.Clear();
         retired.Clear();
     }
 
@@ -368,6 +462,7 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         if (disposed) return;
         disposed = true;
         ClearMaterials();
+        foreach (Mesh mesh in TakeMeshes()) mesh.Dispose();
         quad.Dispose();
         for (int i = 0; i < trailMeshes.Length; i++)
             trailMeshes[i].Dispose();
@@ -375,6 +470,7 @@ internal sealed class ParticleGpuDrawResources : IDisposable
 
     // Per-capture vector state is never stored here: see AppendDraws/DrawPropertyArena.
     private readonly record struct CachedMaterial(Material Material, ulong LastUsedFrame);
+    private readonly record struct CachedMesh(Mesh Mesh, ulong LastUsedFrame);
 }
 
 internal sealed class ParticleGpuFrame : IDisposable

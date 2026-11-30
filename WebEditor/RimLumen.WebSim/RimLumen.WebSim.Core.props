@@ -23,6 +23,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Assets\LumenAssetValidationCache.cs" Link="RimLumen.Core\Assets\LumenAssetValidationCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Assets\LumenNativeAssets.cs" Link="RimLumen.Core\Assets\LumenNativeAssets.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Assets\LumenNativeAssets.VfxContracts.cs" Link="RimLumen.Core\Assets\LumenNativeAssets.VfxContracts.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Assets\LumenMeshRegistry.cs" Link="RimLumen.Core\Assets\LumenMeshRegistry.cs" />
 
     <!-- ParticlesGpu pure math/schedulers -->
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\ParticlesGpu\EmissionScheduler.cs" Link="RimLumen.Core\ParticlesGpu\EmissionScheduler.cs" />
@@ -46,6 +47,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleAppearanceMath.cs" Link="RimLumen.Core\Scene\ParticleAppearanceMath.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleBillboardMath.cs" Link="RimLumen.Core\Scene\ParticleBillboardMath.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleCollisionMath.cs" Link="RimLumen.Core\Scene\ParticleCollisionMath.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleMeshMath.cs" Link="RimLumen.Core\Scene\ParticleMeshMath.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleEmissionBudget.cs" Link="RimLumen.Core\Scene\ParticleEmissionBudget.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleForceMath.cs" Link="RimLumen.Core\Scene\ParticleForceMath.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\..\Source\RimLumen.Core\Scene\ParticleShapeSampler.cs" Link="RimLumen.Core\Scene\ParticleShapeSampler.cs" />

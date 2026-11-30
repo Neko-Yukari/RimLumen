@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using RimLumen.Core.Assets;
 using RimLumen.Core.Contracts;
 using RimLumen.Core.Rendering;
 using RimLumen.Core.Scene;
@@ -16,6 +17,8 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
     {
         public required int Id;
         public required EmitterSpec Spec;
+        // Mesh mode: the geometry resolved at creation (later re-registration of the key does not affect it).
+        public LumenMeshGeometry? Mesh;
         public required EmitterSlotRange Slots;
         // Index into the persistent BurstState buffer, stable for the instance's lifetime.
         public required int StateSlot;
@@ -175,6 +178,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
         instances.Add(id, new Instance
         {
             Id = id, Spec = spec, Slots = range, Scheduler = scheduler,
+            Mesh = spec.BillboardMode == LumenBillboardMode.Mesh ? LumenMeshRegistry.Resolve(spec.MeshKey!) : null,
             StateSlot = freeStateSlots.Count != 0 ? freeStateSlots.Pop() : stateSlotCount++,
             Curves = curves, Transform = initialTransform, MapIndex = mapIndex, RealTime = realTime,
             MaxObservedSizeScale = ParticleAppearanceMath.SizeScale(initialTransform.World),
@@ -483,11 +487,12 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
                 Events = new(eventCapacity, ownEventCapacity, instance.GpuBurstCarry ? 1f : 0f, 0f),
                 DensityQ = (uint)MathF.Floor(density * 65536f), ResetVersion = instance.ResetVersion,
                 ExplicitOffset = (uint)explicitOffset, ExplicitCount = (uint)explicitCount,
-                StateSlot = (uint)instance.StateSlot, EmitEvents = instance.Targets.Length == 0 ? 0u : 1u
+                StateSlot = (uint)instance.StateSlot, EmitEvents = instance.Targets.Length == 0 ? 0u : 1u,
+                Mesh = new Vector4((float)spec.MeshAlignment, 0f, 0f, 0f)
             };
             rows.Add(new ParticleEmitterFrame(instance.Id, parameters, instance.Curves, spec.TextureKey, spec.BlendMode,
                 instance.MapIndex, instance.IsVertical3D, spec.KillBelowFloor)
-                { MaterialTint = spec.MaterialTint, ColorSpace = spec.ColorSpace });
+                { MaterialTint = spec.MaterialTint, ColorSpace = spec.ColorSpace, Mesh = instance.Mesh });
             if (spec.Trails is { } trailSpec && instance.Trail is { } trail)
             {
                 uint trailFlags =
@@ -748,6 +753,8 @@ internal readonly record struct ParticleEmitterFrame(int InstanceId, GpuEmitterP
 {
     internal Vector4 MaterialTint { get; init; } = Vector4.One;
     internal LumenColorSpace ColorSpace { get; init; }
+    // Mesh mode: drawn instanced with this geometry instead of the billboard quad.
+    internal LumenMeshGeometry? Mesh { get; init; }
 
     // -1 on either side means unscoped (no map known), which keeps offline frames drawing everything.
     internal bool IsVisibleOnMap(int currentMapIndex) =>

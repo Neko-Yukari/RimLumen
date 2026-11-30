@@ -14,6 +14,7 @@ internal sealed class ParticleMeshShaders
     private static readonly object CacheGate = new();
     private static ParticleMeshShaders? l1;
     private static ParticleMeshShaders? l2Billboard;
+    private static ParticleMeshShaders? l2Mesh;
     private static ParticleMeshShaders? l2Trail;
 
     internal ParticleMeshShaders(Shader additive, Shader alpha, Shader premultiplied)
@@ -31,6 +32,7 @@ internal sealed class ParticleMeshShaders
     {
         GetOrCreateL1();
         GetOrCreateL2Billboard();
+        GetOrCreateL2Mesh();
         GetOrCreateL2Trail();
     }
 
@@ -40,6 +42,11 @@ internal sealed class ParticleMeshShaders
 
     internal static ParticleMeshShaders GetOrCreateL2Billboard() =>
         GetOrCreateCached(ref l2Billboard, "RimLumen.L2", "Particles/ParticleBillboard.vert.glsl",
+            "Particles/ParticleBillboard.frag.glsl", depthTest: false);
+
+    // Mesh-mode L2 particles share the billboard fragment stage and material layout.
+    internal static ParticleMeshShaders GetOrCreateL2Mesh() =>
+        GetOrCreateCached(ref l2Mesh, "RimLumen.L2Mesh", "Particles/ParticleMesh.vert.glsl",
             "Particles/ParticleBillboard.frag.glsl", depthTest: false);
 
     internal static ParticleMeshShaders GetOrCreateL2Trail() =>

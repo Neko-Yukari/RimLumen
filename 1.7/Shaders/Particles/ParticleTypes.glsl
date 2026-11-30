@@ -3,7 +3,7 @@
 
 const float LUMEN_GROUND_Y = 0.0;
 
-// std430 matches the sequential C# structs: 64 / 480 / 48 / 32 bytes.
+// std430 matches the sequential C# structs: 64 / 496 / 48 / 32 bytes.
 struct GpuParticle
 {
     vec4 PositionAndAge;
@@ -50,6 +50,7 @@ struct GpuEmitterParams
     uint SourceLinkCount;
     uint StateSlot;
     uint EmitEvents;
+    vec4 Mesh; // 480: x LumenMeshAlignment (0 Camera, 1 Horizontal, 2 Vertical, 3 Local, 4 Velocity)
 };
 
 struct GpuSubEvent
