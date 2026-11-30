@@ -1,2 +1,0 @@
-<!-- Standalone tool: stops the repository Directory.Build.props (RimWorld references) from applying here. -->
-<Project />
