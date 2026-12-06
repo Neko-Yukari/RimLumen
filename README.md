@@ -94,7 +94,7 @@ RimLumen.Core.Api.RimLumenApi.PlayAtCell("MyFireball", map, pawn.Position);
 
 `RimLumenApi.Play(effectId, map, worldPos)` 接受世界坐标；两者都返回 `ILumenEffectHandle`（`Trigger` / `SetParam` / `Stop`）。
 
-`spacePlane`：`GroundXZ`（地面，原样使用节点旋转）、`Vertical3D`（朝天真 3D 空间 + 2D/3D 视角自适应）。`shape`：`Point` `Sphere` `CircleXZ` `Cone` `Box`。`billboardMode`：`Camera` `Horizontal` `StretchedVelocity`。`blendMode`：`Additive` `AlphaBlend` `Premultiplied`。
+`spacePlane`：`GroundXZ`（地面，原样使用节点旋转）、`Vertical3D`（朝天真 3D 空间 + 2D/3D 视角自适应）。`shape`：`Point` `Sphere` `CircleXZ` `Cone` `Box` 等 17 种（完整列表见 [`docs/api.md`](docs/api.md)）。`billboardMode`：`Camera` `Horizontal` `StretchedVelocity` `Mesh` `Vertical` `Local`。`blendMode`：`Additive` `AlphaBlend` `Premultiplied`。
 
 ### Quickstart 2：`.lumen.json`
 
@@ -151,7 +151,7 @@ pwsh -NoProfile -File Tools/pack-release.ps1 -SkipTests
 pwsh -NoProfile -File Tools/launch-showcase.ps1       # 启动六站演示场景 / launch the 6-station showcase
 ```
 
-`pack-release.ps1` 只输出可上传内容：`About/`、`LoadFolders.xml`、`Languages/`、`README.md`、`docs/api.md`、剥离展示脚手架后的两个 dll（无 pdb）、`1.7/Defs`、`1.7/Textures`、`1.7/ShaderPacks`、`1.7/Shaders/Particles`、`PostFx` 与 `RimLumen`；不含源码、测试；结束时自检并打印文件数与字节数。
+`pack-release.ps1` 只输出可上传内容：`About/`、`LoadFolders.xml`、`Languages/`、`README.md`、`THIRD_PARTY_NOTICES.md`、`docs/api.md`、剥离展示脚手架后的两个 dll（无 pdb）、`1.7/Defs`、`1.7/Textures`、`1.7/ShaderPacks` 与 `1.7/Shaders/*`（`RimLumen`、`Particles`、`PostFx`、`Distortion`、`ScreenDim`）；不含源码、测试；结束时自检并打印文件数与字节数。
 `launch-showcase.ps1` 会在已有 RimWorld 进程时拒绝启动。
 
 ## 许可证 / License

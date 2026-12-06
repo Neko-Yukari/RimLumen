@@ -1,4 +1,4 @@
-# RimLumen 特效在线预览与编辑工作台（阶段 1 MVP）
+# RimLumen 特效在线预览与编辑工作台
 
 脱离 RimWorld 游戏启动的浏览器端特效工作台：在浏览器内通过 **.NET 10 WebAssembly (AOT + SIMD)** 直接运行真实的 `RimLumen.Core` 解析器、校验器、状态机与 L1 CPU 粒子/飘带模拟器，并使用 `three.js` 移植 RimLumen 原生着色器实时绘制。
 

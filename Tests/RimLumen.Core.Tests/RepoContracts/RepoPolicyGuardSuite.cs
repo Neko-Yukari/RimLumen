@@ -150,6 +150,30 @@ public static class RepoPolicyGuardSuite
         Require(broken.Count == 0, "Broken local markdown links:\n" + string.Join("\n", broken));
     }
 
+    [LumenFact]
+    public static void ReadmeQuickstartListsAllPublicCoreEnums()
+    {
+        string readme = File.ReadAllText(Path.Combine(FindRepoRoot(), "README.md"));
+        foreach (Type enumType in new[] { typeof(LumenSpacePlane), typeof(LumenBillboardMode), typeof(LumenBlendMode) })
+        {
+            foreach (string name in Enum.GetNames(enumType))
+            {
+                Require(Regex.IsMatch(readme, $@"\b{Regex.Escape(name)}\b"),
+                    $"README.md must list {enumType.Name}.{name}.");
+            }
+        }
+    }
+
+    [LumenFact]
+    public static void LlmsTxtHasNoLocalDecompiledReferences()
+    {
+        string llms = File.ReadAllText(Path.Combine(FindRepoRoot(), "docs", "llms.txt"));
+        Require(!llms.Contains("Assembly-CSharp.decompiled.cs", StringComparison.OrdinalIgnoreCase),
+            "docs/llms.txt must not reference local decompiled file paths.");
+        Require(!Regex.IsMatch(llms, @"\bAC:\d+"),
+            "docs/llms.txt must not contain internal decompiled line anchors (AC:...).");
+    }
+
     internal static string FindRepoRoot()
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
