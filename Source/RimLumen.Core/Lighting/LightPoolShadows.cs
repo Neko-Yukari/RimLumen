@@ -97,7 +97,7 @@ internal sealed class LightPoolShadows
             ShaderProgramDefinition program = Vanilla.Program;
             if (program.vertexShaderFileName != vertexFile || program.fragmentShaderFileName != fragmentFile ||
                 !(vertexFile == LightPoolRenderer.VertexFile
-                    ? string.Equals(ShaderSourceLoader.ResolveShaderPath(vertexFile), Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Rendering", "Shaders", vertexFile)), StringComparison.OrdinalIgnoreCase)
+                    ? IsVanillaEngineShader(ShaderSourceLoader.ResolveShaderPath(vertexFile), vertexFile, AppContext.BaseDirectory)
                     : FromCore(vertexFile, coreShaders)) || !FromCore(fragmentFile, coreShaders))
             {
                 return $"({program.vertexShaderFileName} -> {ShaderSourceLoader.ResolveShaderPath(program.vertexShaderFileName)}, " +
@@ -152,6 +152,10 @@ internal sealed class LightPoolShadows
         private static bool FromCore(string file, string coreShaders) =>
             ShaderSourceLoader.ResolveShaderPath(file).StartsWith(coreShaders, StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsVanillaEngineShader(string resolvedPath, string file, string baseDirectory) =>
+        string.Equals(resolvedPath, "pack:Rendering/Shaders/" + file, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(resolvedPath, Path.GetFullPath(Path.Combine(baseDirectory, "Rendering", "Shaders", file)), StringComparison.OrdinalIgnoreCase);
 
     // A lifted or takeover copy carries the vanilla draw's uniform bytes (written past vanilla's block only for appended
     // vectors) and binds its textures by resource slot. Ensures: true when vanilla binds no texture, lifted starts with

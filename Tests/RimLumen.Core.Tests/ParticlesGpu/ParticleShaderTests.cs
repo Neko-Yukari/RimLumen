@@ -429,9 +429,8 @@ public static class ParticleShaderTests
     [LumenFact]
     public static void LightPoolShaderMatchesSceneDefaultStageAndMaterialContract()
     {
-        string gameRoot = Environment.GetEnvironmentVariable("RIMWORLD_DIR")
-            ?? throw new InvalidOperationException("RIMWORLD_DIR is not set; run Tools/test-offline.ps1.");
-        string vertex = File.ReadAllText(Path.Combine(gameRoot, "Rendering", "Shaders", LightPoolRenderer.VertexFile));
+        EnsureTestShaderDirectories();
+        string vertex = ShaderSourceLoader.ReadShaderSource(LightPoolRenderer.VertexFile);
         string fragmentPath = Path.GetFullPath(Path.Combine(ShaderDirectory(), "..", LightPoolRenderer.AccumulateFile));
         string fragment = ShaderSourceLoader.ReadShaderSource(fragmentPath);
 
@@ -479,6 +478,7 @@ public static class ParticleShaderTests
     [LumenFact]
     public static void LiftedSunShadowsKeepVanillaMaterialLayoutAndVaryings()
     {
+        EnsureTestShaderDirectories();
         string gameRoot = Environment.GetEnvironmentVariable("RIMWORLD_DIR")
             ?? throw new InvalidOperationException("RIMWORLD_DIR is not set; run Tools/test-offline.ps1.");
         string vanillaShaders = Path.Combine(gameRoot, "Data", "Core", "Shaders", "Map");
@@ -513,8 +513,8 @@ public static class ParticleShaderTests
         string fadeErrors = Varyings("SunShadowFade.vert.glsl", "RimLumenSunShadowFade.frag.glsl");
         foreach ((string vert, string frag) in new[]
         {
-            (Path.Combine(gameRoot, "Rendering", "Shaders", LightPoolRenderer.VertexFile), Lifted("RimLumenLightTakeover.frag.glsl")),
-            (Path.Combine(gameRoot, "Rendering", "Shaders", LightPoolRenderer.VertexFile), Lifted("RimLumenSunShadowTakeover.frag.glsl")),
+            (LightPoolRenderer.VertexFile, Lifted("RimLumenLightTakeover.frag.glsl")),
+            (LightPoolRenderer.VertexFile, Lifted("RimLumenSunShadowTakeover.frag.glsl")),
             (Lifted("RimLumenSunShadowFadeTakeover.vert.glsl"), Lifted("RimLumenSunShadowFadeTakeover.frag.glsl"))
         })
         {
@@ -541,11 +541,26 @@ public static class ParticleShaderTests
     public static void PrecompiledShadowWithoutFragmentSourceIsAnOverride() =>
         CheckPrecompiledShadow(nameof(PrecompiledShadowWithoutFragmentSourceIsAnOverride), "RimLumenTest.Missing.frag.glsl");
 
+    [LumenFact]
+    public static void VanillaEngineShaderCheckAcceptsAssetPackAndLoosePathsAndRejectsModOverride()
+    {
+        string gameRoot = @"C:\Games\RimWorld";
+        Require(LightPoolShadows.IsVanillaEngineShader(
+            "pack:Rendering/Shaders/SceneDefault.vert.glsl", LightPoolRenderer.VertexFile, gameRoot),
+            "Packed vanilla shader path must be accepted.");
+        Require(LightPoolShadows.IsVanillaEngineShader(
+            Path.Combine(gameRoot, "Rendering", "Shaders", LightPoolRenderer.VertexFile), LightPoolRenderer.VertexFile, gameRoot),
+            "Legacy loose vanilla shader path must remain accepted.");
+        Require(!LightPoolShadows.IsVanillaEngineShader(
+            @"C:\Mods\OtherMod\Shaders\SceneDefault.vert.glsl", LightPoolRenderer.VertexFile, gameRoot),
+            "Mod override shader path must be rejected.");
+    }
+
     private static void CheckPrecompiledShadow(string key, string fragmentName) => WithRuntimeSlang(gameRoot =>
     {
         string core = Path.GetFullPath(Path.Combine(gameRoot, "Data", "Core", "Shaders"));
         string map = Path.Combine(core, "Map");
-        ShaderSourceLoader.RegisterShaderSourceDirectory(Path.Combine(gameRoot, "Rendering", "Shaders"));
+        RegisterGameShaderSources(gameRoot);
         ShaderSourceLoader.RegisterShaderSourceDirectory(map);
         // Register a different compiled program under this test's own key. Both shader filenames are only metadata.
         var stages = new PrecompiledShaderStages(
@@ -811,13 +826,29 @@ public static class ParticleShaderTests
             "ReleaseGpu must free VRAM pools/materials while retaining prebuilt static drawResources and compute kernels.");
     }
 
+    private static AssetPack? gameAssetPack;
+
+    private static void RegisterGameShaderSources(string gameRoot)
+    {
+        string assetsZip = Path.Combine(gameRoot, "Assets.zip");
+        if (File.Exists(assetsZip))
+        {
+            gameAssetPack ??= AssetPack.TryOpen(assetsZip);
+            if (gameAssetPack is not null)
+                ShaderSourceLoader.UseAssetPack(gameAssetPack, "Rendering/Shaders");
+        }
+        string looseShaders = Path.Combine(gameRoot, "Rendering", "Shaders");
+        if (Directory.Exists(looseShaders))
+            ShaderSourceLoader.RegisterShaderSourceDirectory(looseShaders);
+    }
+
     private static void EnsureTestShaderDirectories()
     {
         string shaderRoot = Path.GetFullPath(Path.Combine(ShaderDirectory(), ".."));
         ShaderSourceLoader.RegisterShaderSourceDirectory(shaderRoot);
         string gameRoot = Environment.GetEnvironmentVariable("RIMWORLD_DIR")
             ?? throw new InvalidOperationException("RIMWORLD_DIR is not set; run Tools/test-offline.ps1.");
-        ShaderSourceLoader.RegisterShaderSourceDirectory(Path.Combine(gameRoot, "Rendering", "Shaders"));
+        RegisterGameShaderSources(gameRoot);
     }
 
     private static void WithRuntimeSlang(Action<string> check)

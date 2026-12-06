@@ -33,7 +33,7 @@ internal static class ShaderNameTests
         AssemblyLoadContext.Default.ResolvingUnmanagedDll += Resolve;
         try
         {
-            ShaderSourceLoader.RegisterShaderSourceDirectory(Path.Combine(game, "Rendering/Shaders"));
+            GameShaderSources.Register(game);
             ShaderSourceLoader.RegisterShaderSourceDirectory(Path.GetFullPath(Path.Combine(game, "../../workshop/content/294100/3819570122/1.7/Shaders")));
             var program = new ShaderProgramDefinition { vertexShaderFileName = "RimUnity/Particle.vert.glsl",
                 fragmentShaderFileName = "RimUnity/Particle.frag.glsl", transparent = true, depthWrite = false };

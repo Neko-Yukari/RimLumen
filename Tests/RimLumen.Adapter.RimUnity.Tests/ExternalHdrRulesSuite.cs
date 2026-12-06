@@ -576,7 +576,7 @@ public static class ExternalHdrRulesSuite
     private static Material NamedMaterial(string name, params MaterialUniformSlot[] slots)
     {
         string game = Environment.GetEnvironmentVariable("RIMWORLD_DIR")!;
-        ShaderSourceLoader.RegisterShaderSourceDirectory(Path.Combine(game, "Rendering/Shaders"));
+        GameShaderSources.Register(game);
         var program = new ShaderProgramDefinition { vertexShaderFileName = "SceneDefault.vert.glsl",
             fragmentShaderFileName = "SceneDefault.frag.glsl", transparent = true, depthWrite = false };
         var state = new PipelineState(new BlendState(true, BlendFactor.One, BlendFactor.One, BlendOp.Add,
