@@ -182,7 +182,8 @@ internal sealed class L1ParticleBatchRenderer : IDisposable
         var key = (batch.BlendMode, batch.Texture);
         if (materials.TryGetValue(key, out CachedMaterial cached))
         {
-            materials[key] = cached with { LastUsedFrame = frameIndex };
+            if (cached.LastUsedFrame != frameIndex)
+                materials[key] = cached with { LastUsedFrame = frameIndex };
             if (!frameKeys.Contains(key)) frameKeys.Add(key);
             return cached.Material;
         }

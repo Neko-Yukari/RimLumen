@@ -351,6 +351,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
         int cellCount = 0;
         ParticleEnvironment.BeginFrame(in context);
         int eventCapacity = 0;
+        bool anySubSources = false;
         // Player-facing density setting; the default 1.0 leaves the emission budget untouched.
         float density = RimLumenRenderHost.ParticleDensityScale;
         foreach (Instance instance in instances.Values)
@@ -455,6 +456,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
                 mapInfo = new(cellOffset, grid.Width, grid.Height, spec.Collision.KillUnderRoof ? 1f : 0f);
             }
             int ownEventCapacity = instance.Targets.Length == 0 ? 0 : checked(2 * spec.MaxParticles);
+            anySubSources |= instance.Sources.Count != 0;
             int explicitOffset = captureBursts.Count;
             captureBursts.AddRange(instance.ExplicitBursts);
             int explicitCount = instance.ExplicitBursts.Count;
@@ -525,25 +527,29 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
             eventCapacity += ownEventCapacity;
         }
         // Links are grouped by target so one GPU invocation owns its carry and consumes every source event.
-        for (int row = 0; row < rows.Count; row++)
+        if (anySubSources)
         {
-            Instance target = instances[rows[row].InstanceId];
-            GpuEmitterParams parameters = rows[row].Parameters;
-            parameters.SourceLinkOffset = (uint)captureLinks.Count;
-            foreach (int sourceId in target.Sources)
+            for (int row = 0; row < rows.Count; row++)
             {
-                if (!rowByInstance.TryGetValue(sourceId, out int sourceRow)) continue;
-                Instance source = instances[sourceId];
-                for (int i = 0; i < source.Targets.Length; i++)
-                    if (source.Targets[i] == target.Id)
-                    {
-                        SubEmitterSpec sub = source.Spec.SubEmitters[i];
-                        captureLinks.Add(new() { Source = (uint)sourceRow, Trigger = (uint)sub.Trigger, Count = (uint)sub.Count,
-                            Inherit = (uint)sub.Inherit, Probability = sub.Probability });
-                    }
+                Instance target = instances[rows[row].InstanceId];
+                if (target.Sources.Count == 0) continue;
+                GpuEmitterParams parameters = rows[row].Parameters;
+                parameters.SourceLinkOffset = (uint)captureLinks.Count;
+                foreach (int sourceId in target.Sources)
+                {
+                    if (!rowByInstance.TryGetValue(sourceId, out int sourceRow)) continue;
+                    Instance source = instances[sourceId];
+                    for (int i = 0; i < source.Targets.Length; i++)
+                        if (source.Targets[i] == target.Id)
+                        {
+                            SubEmitterSpec sub = source.Spec.SubEmitters[i];
+                            captureLinks.Add(new() { Source = (uint)sourceRow, Trigger = (uint)sub.Trigger, Count = (uint)sub.Count,
+                                Inherit = (uint)sub.Inherit, Probability = sub.Probability });
+                        }
+                }
+                parameters.SourceLinkCount = (uint)captureLinks.Count - parameters.SourceLinkOffset;
+                rows[row] = rows[row] with { Parameters = parameters };
             }
-            parameters.SourceLinkCount = (uint)captureLinks.Count - parameters.SourceLinkOffset;
-            rows[row] = rows[row] with { Parameters = parameters };
         }
         foreach (int id in removed)
         {
@@ -589,9 +595,13 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
             for (int row = 0; row < rows.Count; row++)
             {
                 int id = rows[row].InstanceId;
+                float dt = pendingGpuDts[id];
                 GpuEmitterParams parameters = rows[row].Parameters;
-                parameters.State.X = pendingGpuDts[id];
-                rows[row] = rows[row] with { Parameters = parameters };
+                if (parameters.State.X != dt)
+                {
+                    parameters.State.X = dt;
+                    rows[row] = rows[row] with { Parameters = parameters };
+                }
             }
             CollectUnqueuedClears(pendingClears, clears);
             CollectUnqueuedClears(pendingTrailHeaderClears, trailHeaderClears);

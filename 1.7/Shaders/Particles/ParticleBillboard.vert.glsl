@@ -19,8 +19,16 @@ void main()
 {
     vec2 quadUv = inPosition.xy;
     vec2 quadCorner = quadUv - vec2(0.5);
-    GpuEmitterParams emitter = emitters[uint(material._LumenDraw.x)];
-    GpuParticle particle = particles[uint(emitter.Slots.x) + uint(gl_InstanceIndex)];
+    uint emitterRow = uint(material._LumenDraw.x);
+    uint localInstance = uint(gl_InstanceIndex);
+    uint batchStride = uint(material._LumenColor.w);
+    if (batchStride > 0u)
+    {
+        emitterRow += localInstance / batchStride;
+        localInstance %= batchStride;
+    }
+    GpuEmitterParams emitter = emitters[emitterRow];
+    GpuParticle particle = particles[uint(emitter.Slots.x) + localInstance];
     vColor = vec4(0.0);
     vUv = quadUv;
     vRadialUv = quadUv;
@@ -44,13 +52,17 @@ void main()
     // Appearance.w = cbrt(abs(det(World3x3))); world-space size is baked at birth, local-space at draw.
     if (emitter.SizeCone.w < 0.5) size *= emitter.Appearance.w;
 
+    uint mode = uint(emitter.Flipbook.w);
     vec3 center = particle.PositionAndAge.xyz;
-    vec3 velocity = particle.VelocityAndLifetime.xyz;
+    vec3 velocity = vec3(0.0);
     if (emitter.SizeCone.w < 0.5)
     {
         center = (emitter.World * vec4(center, 1.0)).xyz;
-        velocity = (emitter.World * vec4(velocity, 0.0)).xyz;
+        if (mode == 2u)
+            velocity = (emitter.World * vec4(particle.VelocityAndLifetime.xyz, 0.0)).xyz;
     }
+    else if (mode == 2u)
+        velocity = particle.VelocityAndLifetime.xyz;
     // Display rule (mirrors CameraBillboardBasis.ProjectToDisplay): the simulation is true 3D, only the drawn position
     // adapts to the camera. Straight-down 2D draws every plane on the mote layer (_LumenVertical.z).
     bool vertical3D = material._LumenVertical.x > 0.5;
@@ -65,7 +77,8 @@ void main()
             vec2 anchor = emitter.SizeCone.w > 0.5 ? lumenUnpackAnchor(particle.SpawnAnchorXZ) : lumenNodeGroundXZ(emitter.World);
             vec3 offset = projectTopDownPitch(center - vec3(anchor.x, LUMEN_GROUND_Y, anchor.y), groundUp);
             center = vec3(anchor.x + offset.x, material._LumenVertical.z, anchor.y + offset.z);
-            velocity = projectTopDownPitch(velocity, groundUp);
+            if (mode == 2u)
+                velocity = projectTopDownPitch(velocity, groundUp);
         }
         else
             center.y = material._LumenVertical.z;
@@ -75,7 +88,6 @@ void main()
     vec3 right = material._LumenCameraRight.xyz;
     vec3 up = material._LumenCameraUp.xyz;
     float height = size;
-    uint mode = uint(emitter.Flipbook.w);
     if (mode == 1u)
     {
         right = vec3(1.0, 0.0, 0.0);
@@ -139,12 +151,18 @@ void main()
     if (topDown2D && emitter.ShapePosition.w > 0.5)
         vDepthMask = vec2(material._LumenVertical.w, worldPosition.z - emitter.ShapeScale.w);
 
-    uint columns = uint(emitter.Flipbook.x);
-    uint rows = uint(emitter.Flipbook.y);
-    uint frameCount = columns * rows;
-    uint frame = min(uint(fract(normalizedAge * emitter.Flipbook.z) * float(frameCount)), frameCount - 1u);
-    // Vanilla MeshMakerPlanes.NewPlaneMesh has uv (0,1) at +Z (v=1 is image top);
-    // RimUnity ParticleSystemRenderer.cs TextureSheet uses 1f - (row+1)/numTilesY.
-    vec2 tileOrigin = vec2(float(frame % columns) / float(columns), 1.0 - float(frame / columns + 1u) / float(rows));
-    vUv = tileOrigin + quadUv / vec2(float(columns), float(rows));
+    if (material._LumenDraw.y > 0.5)
+    {
+        uint columns = uint(emitter.Flipbook.x);
+        uint rows = uint(emitter.Flipbook.y);
+        if (columns > 1u || rows > 1u)
+        {
+            uint frameCount = columns * rows;
+            uint frame = min(uint(fract(normalizedAge * emitter.Flipbook.z) * float(frameCount)), frameCount - 1u);
+            // Vanilla MeshMakerPlanes.NewPlaneMesh has uv (0,1) at +Z (v=1 is image top);
+            // RimUnity ParticleSystemRenderer.cs TextureSheet uses 1f - (row+1)/numTilesY.
+            vec2 tileOrigin = vec2(float(frame % columns) / float(columns), 1.0 - float(frame / columns + 1u) / float(rows));
+            vUv = tileOrigin + quadUv / vec2(float(columns), float(rows));
+        }
+    }
 }

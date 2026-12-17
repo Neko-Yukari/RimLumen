@@ -637,7 +637,9 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
                 {
                     int owner = output.QuadOwners[from + j];
                     if (droppedIds.Contains(owner)) continue;
-                    output.Indices.AsSpan(batch.IndexStart + j * stride, stride).CopyTo(output.Indices.AsSpan(write, stride));
+                    int sourceIndex = batch.IndexStart + j * stride;
+                    if (sourceIndex != write)
+                        output.Indices.AsSpan(sourceIndex, stride).CopyTo(output.Indices.AsSpan(write, stride));
                     output.QuadOwners[slot++] = owner;
                     write += stride;
                 }
@@ -647,7 +649,8 @@ public sealed partial class CpuParticleSimulator : ILumenFrameContributor
             {
                 int owner = output.TrailOwners[trail++];
                 if (droppedIds.Contains(owner)) continue;
-                output.Indices.AsSpan(batch.IndexStart, batch.IndexCount).CopyTo(output.Indices.AsSpan(write));
+                if (batch.IndexStart != write)
+                    output.Indices.AsSpan(batch.IndexStart, batch.IndexCount).CopyTo(output.Indices.AsSpan(write));
                 write += batch.IndexCount;
                 keptTrailOwners.Add(owner);
             }

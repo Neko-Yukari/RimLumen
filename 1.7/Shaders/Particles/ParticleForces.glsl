@@ -25,24 +25,35 @@ float latticeValue(ivec3 cell, uint channel)
     return 2.0 * randomUnit(state) - 1.0;
 }
 
-vec3 potentialGradient(vec3 point, uint channel)
+float latticeValueFromHash(uint baseHash, uint channel)
+{
+    uint state = baseHash ^ channel;
+    return 2.0 * randomUnit(state) - 1.0;
+}
+
+void potentialGradients(vec3 point, out vec3 dx, out vec3 dy, out vec3 dz)
 {
     ivec3 cell = ivec3(floor(point));
     vec3 t = fract(point);
     // Quintic interpolation is C2 across cells; the analytic gradient is continuous.
     vec3 interpolation = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     vec3 derivative = 30.0 * t * t * (t - 1.0) * (t - 1.0);
-    vec3 gradient = vec3(0.0);
+    dx = vec3(0.0);
+    dy = vec3(0.0);
+    dz = vec3(0.0);
     for (int corner = 0; corner < 8; ++corner)
     {
         ivec3 bit = ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
         vec3 sign = vec3(bit) * 2.0 - 1.0;
         vec3 weight = mix(vec3(1.0) - interpolation, interpolation, vec3(bit));
         vec3 slope = sign * derivative;
-        gradient += latticeValue(cell + bit, channel)
-            * vec3(slope.x * weight.y * weight.z, weight.x * slope.y * weight.z, weight.x * weight.y * slope.z);
+        vec3 basis = vec3(slope.x * weight.y * weight.z, weight.x * slope.y * weight.z, weight.x * weight.y * slope.z);
+        ivec3 c = cell + bit;
+        uint baseHash = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u ^ uint(c.z) * 0xcb1ab31fu;
+        dx += latticeValueFromHash(baseHash, 0x68bc21ebu) * basis;
+        dy += latticeValueFromHash(baseHash, 0x02e5be93u) * basis;
+        dz += latticeValueFromHash(baseHash, 0x967a889bu) * basis;
     }
-    return gradient;
 }
 
 vec3 ringWave(vec3 delta, float waveRadius, float halfThickness, float endRadius, float strength)
@@ -84,9 +95,8 @@ void lumenAccumulateFieldForce(GpuEmitterParams emitter, GpuForceField field, ve
         // including the frequency chain rule, is divergence-free (no spatial envelope).
         float frequency = field.StrengthAndFrequency.y;
         vec3 q = (position - parameters) * frequency;
-        vec3 dx = potentialGradient(q, 0x68bc21ebu);
-        vec3 dy = potentialGradient(q, 0x02e5be93u);
-        vec3 dz = potentialGradient(q, 0x967a889bu);
+        vec3 dx, dy, dz;
+        potentialGradients(q, dx, dy, dz);
         vec3 curl = vec3(dz.y - dy.z, dx.z - dz.x, dy.x - dx.y);
         total += curl * (strength * frequency);
     }

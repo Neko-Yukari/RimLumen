@@ -281,6 +281,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
             frameSlots[index] = null;
         }
         var created = new ParticleGpuFrame(application!, snapshot, requiredRows, particles!, deadBlocks!, burstStates!,
+            computeLayout, trailComputeLayout,
             hasTrailWork ? trailHeaders : null, hasTrailWork ? trailPoints : null, hasTrailWork ? particleToTrail : null);
         frameSlots[index] = created;
         return created;
@@ -362,14 +363,8 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
             VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, default(ReadOnlySpan<VkMemoryBarrier>),
             entryBarriers[..entryCount], default(ReadOnlySpan<VkImageMemoryBarrier>));
 
-        VkDescriptorSet set = DescriptorSetWriter.AllocateDescriptorSet(frame.Device, resources.Pool, computeLayout);
-        ParticleGpuDrawResources.WriteBuffers(frame.Device, set, resources.ComputeBuffers, VkDescriptorType.StorageBuffer);
-        VkDescriptorSet trailSet = default;
-        if (hasTrailWork)
-        {
-            trailSet = DescriptorSetWriter.AllocateDescriptorSet(frame.Device, resources.TrailPool!.Value, trailComputeLayout);
-            ParticleGpuDrawResources.WriteBuffers(frame.Device, trailSet, resources.TrailComputeBuffers!, VkDescriptorType.StorageBuffer);
-        }
+        VkDescriptorSet set = resources.ComputeSet;
+        VkDescriptorSet trailSet = hasTrailWork ? resources.TrailComputeSet : default;
 
         bool trailKernelBound = false;
         if (hasTrailWork)
@@ -443,9 +438,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
         {
             ParticleEmitterFrame emitterFrame = emitters[i];
             // Local-space transforms can move a particle below its floor even while game time is paused.
-            if (emitterFrame.Parameters.State.X == 0f && emitterFrame.Parameters.Slots.Z == 0f &&
-                emitterFrame.Parameters.State.Z == 0f && !emitterFrame.KillBelowFloor &&
-                emitterFrame.Parameters.Map.Y == 0f && emitterFrame.Parameters.ExplicitCount == 0u) continue;
+            if (!ParticleSimulationDispatch.NeedsSimulationDispatch(in emitterFrame)) continue;
             var push = new GpuSimPushConstants
             {
                 EmitterIndex = (uint)i, FrameSeed = unchecked((uint)snapshot.Context.FrameIndex),
@@ -462,7 +455,9 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
                 }
                 if (!ParticleSimulationDispatch.UsesParallelScan(emitterCapacity))
                 {
-                    DispatchSimulation(frame, push, 1);
+                    int runCount = ParticleSimulationDispatch.CountSmallEmitterBatchRun(emitters, emitterToTrail, i);
+                    DispatchSimulation(frame, push, runCount);
+                    i += runCount - 1;
                     continue;
                 }
                 int blocks = ParticleSimulationDispatch.BlockCount(emitterCapacity);

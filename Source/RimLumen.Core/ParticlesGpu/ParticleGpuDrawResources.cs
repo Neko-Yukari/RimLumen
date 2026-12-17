@@ -144,23 +144,32 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             if (!emitter.IsVisibleOnMap(snapshot.Context.CurrentMapIndex)) continue;
             int instances = (int)emitter.Parameters.Slots.Y;
             if (instances <= 0) continue;
+            int runCount = emitter.Mesh is null
+                ? CountBillboardBatchRun(snapshot.Emitters, texturePresent, textures, textureSrgb, snapshot.Context.CurrentMapIndex, i)
+                : 1;
             Texture texture = textures[i];
             bool present = texturePresent[i];
             Material? material = emitter.Mesh is null
                 ? MaterialFor(materials, shaders, "RimLumen.L2", emitter.Blend, present ? texture : Texture2D.whiteTexture, sceneDepth, frameIndex)
                 : MaterialFor(meshMaterials, meshShaders, "RimLumen.L2Mesh", emitter.Blend, present ? texture : Texture2D.whiteTexture, sceneDepth, frameIndex);
-            if (material is null) continue;
+            if (material is null)
+            {
+                i += runCount - 1;
+                continue;
+            }
             Span<DrawProperty> properties = arena.Allocate(8, out DrawPropertyRange range);
             PackCommonDrawProperties(properties, i, present, emitter.Blend, cameraRight, cameraUp, projectionPacked, depthUv,
                 emitter.IsVertical3D, topDown2D, vanillaMoteY, depthLift);
             properties[6] = DrawProperty.Vector(TintPropertyId, emitter.MaterialTint);
             properties[7] = DrawProperty.Vector(ColorPropertyId,
-                new Vector4(emitter.ColorSpace == LumenColorSpace.Linear ? 1f : 0f, textureSrgb[i] ? 1f : 0f, linearBlendFlag, 0f));
-            InstancedDrawInfo instancing = resources.DrawInstances(i, instances);
+                new Vector4(emitter.ColorSpace == LumenColorSpace.Linear ? 1f : 0f, textureSrgb[i] ? 1f : 0f, linearBlendFlag,
+                    runCount > 1 ? instances : 0f));
+            InstancedDrawInfo instancing = resources.DrawInstances(i, checked(runCount * instances));
             Mesh drawn = emitter.Mesh is { } geometry ? meshes[geometry].Mesh : quad;
             var command = new MeshDrawCommand(drawn, material, range, Matrix4x4.Identity, 0,
                 RimLumenRenderHost.LumenRenderPassId, instancing);
             FinalDrawItem? draw = maker.TryMake(in command, arena, UnityEngine.Shader.GlobalKeywordKey, queueOrder + i);
+            i += runCount - 1;
             if (draw is null) continue;
             draws.Add(draw);
         }
@@ -191,6 +200,39 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             if (draw is null) continue;
             draws.Add(draw);
         }
+    }
+
+    internal static int CountBillboardBatchRun(
+        ReadOnlySpan<ParticleEmitterFrame> emitters,
+        ReadOnlySpan<bool> texturePresent,
+        ReadOnlySpan<Texture> textures,
+        ReadOnlySpan<bool> textureSrgb,
+        int currentMapIndex,
+        int startIndex)
+    {
+        ParticleEmitterFrame first = emitters[startIndex];
+        int instances = (int)first.Parameters.Slots.Y;
+        bool present = texturePresent[startIndex];
+        Texture texture = textures[startIndex];
+        bool srgb = textureSrgb[startIndex];
+        int end = startIndex + 1;
+        while (end < emitters.Length && (long)(end - startIndex + 1) * instances <= int.MaxValue)
+        {
+            ParticleEmitterFrame next = emitters[end];
+            if (next.Mesh is not null
+                || !next.IsVisibleOnMap(currentMapIndex)
+                || (int)next.Parameters.Slots.Y != instances
+                || texturePresent[end] != present
+                || (present && !ReferenceEquals(textures[end], texture))
+                || next.Blend != first.Blend
+                || next.IsVertical3D != first.IsVertical3D
+                || next.MaterialTint != first.MaterialTint
+                || next.ColorSpace != first.ColorSpace
+                || textureSrgb[end] != srgb)
+                break;
+            end++;
+        }
+        return end - startIndex;
     }
 
     private static void PackCommonDrawProperties(Span<DrawProperty> properties, int row, bool texturePresent, LumenBlendMode blend,
@@ -243,7 +285,8 @@ internal sealed class ParticleGpuDrawResources : IDisposable
         bool hit = cache.TryGetValue(key, out CachedMaterial cached);
         if (hit)
         {
-            cache[key] = cached with { LastUsedFrame = frameIndex };
+            if (cached.LastUsedFrame != frameIndex)
+                cache[key] = cached with { LastUsedFrame = frameIndex };
             if (frameMaterials.Contains(cached.Material)) return cached.Material;
         }
         if (frameMaterials.Count >= MaxActiveMaterials)
@@ -478,6 +521,8 @@ internal sealed class ParticleGpuFrame : IDisposable
     private readonly DeviceEx device;
     internal readonly VkDescriptorPool Pool;
     internal readonly VkDescriptorPool? TrailPool;
+    internal readonly VkDescriptorSet ComputeSet;
+    internal readonly VkDescriptorSet TrailComputeSet;
     internal readonly GpuComputeBuffer Emitters, Fields, Curves, MapCells, Events, SubLinks, ExplicitBursts;
     internal readonly GpuComputeBuffer? TrailEmitters, TrailHeaders, TrailPoints, ParticleToTrail;
     internal readonly int EmitterCapacity, FieldCapacity, CellCapacity, EventCapacity, LinkCapacity, BurstCapacity, TrailEmitterCapacity;
@@ -505,6 +550,7 @@ internal sealed class ParticleGpuFrame : IDisposable
 
     internal ParticleGpuFrame(EngineApplication app, ParticleFrame snapshot, int emitterCount,
         GpuComputeBuffer particles, GpuComputeBuffer deadBlocks, GpuComputeBuffer burstStates,
+        VkDescriptorSetLayout computeLayout, VkDescriptorSetLayout trailComputeLayout,
         GpuComputeBuffer? trailHeaders = null, GpuComputeBuffer? trailPoints = null, GpuComputeBuffer? particleToTrail = null)
     {
         device = app.Device;
@@ -536,6 +582,8 @@ internal sealed class ParticleGpuFrame : IDisposable
         curveInstanceIds = new int[EmitterCapacity];
         Array.Fill(curveInstanceIds, -1);
         ComputeBuffers = new[] { particles, Emitters, Fields, deadBlocks, MapCells, Events, burstStates, SubLinks, Curves, ExplicitBursts };
+        ComputeSet = DescriptorSetWriter.AllocateDescriptorSet(device, Pool, computeLayout);
+        ParticleGpuDrawResources.WriteBuffers(device, ComputeSet, ComputeBuffers, VkDescriptorType.StorageBuffer);
         storageBindings = ParticleGpuDrawResources.CreateStorageBindings(particles, Emitters, Curves);
         instancing = new InstancedDrawInfo?[EmitterCapacity];
 
@@ -554,6 +602,8 @@ internal sealed class ParticleGpuFrame : IDisposable
             {
                 particles, Emitters, Curves, trailHeaders!, trailPoints!, TrailEmitters, particleToTrail!
             };
+            TrailComputeSet = DescriptorSetWriter.AllocateDescriptorSet(device, TrailPool.Value, trailComputeLayout);
+            ParticleGpuDrawResources.WriteBuffers(device, TrailComputeSet, TrailComputeBuffers, VkDescriptorType.StorageBuffer);
             trailStorageBindings = ParticleGpuDrawResources.CreateTrailStorageBindings(trailHeaders!, trailPoints!, TrailEmitters, Curves);
             trailInstancing = new InstancedDrawInfo?[TrailEmitterCapacity];
         }
@@ -586,7 +636,6 @@ internal sealed class ParticleGpuFrame : IDisposable
 
     internal void Upload(ParticleFrame frame, ReadOnlySpan<ParticleEmitterFrame> emitters)
     {
-        device.ResetDescriptorPool(Pool, 0);
         for (int i = 0; i < emitters.Length; i++)
         {
             ParticleEmitterFrame emitter = emitters[i];
@@ -614,9 +663,8 @@ internal sealed class ParticleGpuFrame : IDisposable
         }
         if (frame.SubLinks.Length > 0) SubLinks.Upload<GpuSubLink>(frame.SubLinks);
         if (frame.ExplicitBursts.Length > 0) ExplicitBursts.Upload<GpuExplicitBurst>(frame.ExplicitBursts);
-        if (TrailPool is { } tPool && TrailEmitters is not null)
+        if (TrailPool is not null && TrailEmitters is not null)
         {
-            device.ResetDescriptorPool(tPool, 0);
             for (int t = 0; t < frame.TrailEmitters.Length; t++)
             {
                 ParticleTrailEmitterFrame trail = frame.TrailEmitters[t];

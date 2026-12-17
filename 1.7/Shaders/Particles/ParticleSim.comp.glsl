@@ -22,7 +22,8 @@ layout(push_constant) uniform GpuSimPushConstants
     uint pad1;
 } sim;
 
-shared uint deadPrefix[64];
+shared uint deadPrefixA[64];
+shared uint deadPrefixB[64];
 shared uint remainingBudget;
 
 #include "ParticleForces.glsl"
@@ -59,7 +60,7 @@ float radialSample(float thickness, inout uint state)
     return sqrt(mix(inner * inner, 1.0, randomUnit(state)));
 }
 
-GpuParticle spawnParticle(GpuEmitterParams emitter, uint slot)
+GpuParticle spawnParticle(GpuEmitterParams emitter, uint emitterIndex, uint slot)
 {
     uint seed = uint(emitter.Tables.w) ^ sim.frameSeed ^ (slot * 0x27d4eb2du);
     vec3 position = vec3(0.0);
@@ -150,7 +151,7 @@ GpuParticle spawnParticle(GpuEmitterParams emitter, uint slot)
     float sizeScale = emitter.SizeCone.w > 0.5 ? emitter.Appearance.w : 1.0;
     particle.Size = mix(emitter.SizeCone.x, emitter.SizeCone.y, randomUnit(seed)) * sizeScale;
     particle.Seed = seed;
-    particle.ActiveEmitter = sim.emitterIndex + 1u;
+    particle.ActiveEmitter = emitterIndex + 1u;
     particle.SpawnAnchorXZ = lumenPackAnchor(lumenNodeGroundXZ(emitter.World));
     return particle;
 }
@@ -199,10 +200,11 @@ GpuParticle integrateParticle(GpuEmitterParams emitter, uint slot)
             particle.VelocityAndLifetime.xyz = (particle.VelocityAndLifetime.xyz + force * emitter.State.x)
                 * exp(-drag * emitter.State.x);
             bool world = emitter.SizeCone.w > 0.5;
-            vec3 from = world ? particle.PositionAndAge.xyz : (emitter.World * vec4(particle.PositionAndAge.xyz, 1.0)).xyz;
-            particle.PositionAndAge.xyz += particle.VelocityAndLifetime.xyz * emitter.State.x;
+            vec3 posBefore = particle.PositionAndAge.xyz;
+            particle.PositionAndAge.xyz = posBefore + particle.VelocityAndLifetime.xyz * emitter.State.x;
             if (emitter.Map.y > 0.0)
             {
+                vec3 from = world ? posBefore : (emitter.World * vec4(posBefore, 1.0)).xyz;
                 vec3 to = world ? particle.PositionAndAge.xyz : (emitter.World * vec4(particle.PositionAndAge.xyz, 1.0)).xyz;
                 vec3 position, normal;
                 uint hit = traceMap(emitter, from, to, position, normal);
@@ -243,7 +245,7 @@ GpuParticle integrateParticle(GpuEmitterParams emitter, uint slot)
     return particle;
 }
 
-void consumeEvents(GpuEmitterParams emitter)
+void consumeEvents(GpuEmitterParams emitter, uint emitterIndex)
 {
     uint debt = burstStates[emitter.StateSlot].Debt;
     uint cursor = 0u, capacity = uint(emitter.Slots.y), baseSlot = uint(emitter.Slots.x);
@@ -265,7 +267,7 @@ void consumeEvents(GpuEmitterParams emitter)
                 while (cursor < capacity && particles[baseSlot + cursor].ActiveEmitter != 0u) cursor++;
                 if (cursor == capacity) break;
                 uint slot = baseSlot + cursor++;
-                GpuParticle child = spawnParticle(emitter, slot);
+                GpuParticle child = spawnParticle(emitter, emitterIndex, slot);
                 child.PositionAndAge.xyz = emitter.SizeCone.w > 0.5 ? ev.PositionAndTrigger.xyz
                     : (emitter.WorldInverse * vec4(ev.PositionAndTrigger.xyz, 1.0)).xyz;
                 // A sub-emitter birth anchors at its event point (read only by world-space particles).
@@ -283,26 +285,50 @@ void consumeEvents(GpuEmitterParams emitter)
 uint inclusivePrefix(uint value)
 {
     uint lane = gl_LocalInvocationID.x;
-    deadPrefix[lane] = value;
+    deadPrefixA[lane] = value;
     barrier();
-    for (uint offset = 1u; offset < 64u; offset <<= 1u)
-    {
-        uint preceding = lane >= offset ? deadPrefix[lane - offset] : 0u;
-        barrier();
-        deadPrefix[lane] += preceding;
-        barrier();
-    }
-    return deadPrefix[lane];
+    deadPrefixB[lane] = deadPrefixA[lane] + (lane >= 1u ? deadPrefixA[lane - 1u] : 0u);
+    barrier();
+    deadPrefixA[lane] = deadPrefixB[lane] + (lane >= 2u ? deadPrefixB[lane - 2u] : 0u);
+    barrier();
+    deadPrefixB[lane] = deadPrefixA[lane] + (lane >= 4u ? deadPrefixA[lane - 4u] : 0u);
+    barrier();
+    deadPrefixA[lane] = deadPrefixB[lane] + (lane >= 8u ? deadPrefixB[lane - 8u] : 0u);
+    barrier();
+    deadPrefixB[lane] = deadPrefixA[lane] + (lane >= 16u ? deadPrefixA[lane - 16u] : 0u);
+    barrier();
+    deadPrefixA[lane] = deadPrefixB[lane] + (lane >= 32u ? deadPrefixB[lane - 32u] : 0u);
+    barrier();
+    return deadPrefixA[lane];
+}
+
+uint workgroupSum(uint value)
+{
+    uint lane = gl_LocalInvocationID.x;
+    deadPrefixA[lane] = value;
+    barrier();
+    if (lane < 32u) deadPrefixA[lane] += deadPrefixA[lane + 32u];
+    barrier();
+    if (lane < 16u) deadPrefixA[lane] += deadPrefixA[lane + 16u];
+    barrier();
+    if (lane < 8u) deadPrefixA[lane] += deadPrefixA[lane + 8u];
+    barrier();
+    if (lane < 4u) deadPrefixA[lane] += deadPrefixA[lane + 4u];
+    barrier();
+    if (lane < 2u) deadPrefixA[lane] += deadPrefixA[lane + 2u];
+    barrier();
+    return lane == 0u ? deadPrefixA[0] + deadPrefixA[1] : 0u;
 }
 
 void main()
 {
     // Cursor-ordered dead ranks fill exactly min(budget, dead count), without atomics or readback.
     // Every workgroup crosses its local barriers uniformly, including lanes beyond the final slot.
-    GpuEmitterParams emitter = emitters[sim.emitterIndex];
+    uint phase = sim.pad0 >> 1u;
+    uint emitterIndex = phase == 0u ? (sim.emitterIndex + gl_WorkGroupID.x) : sim.emitterIndex;
+    GpuEmitterParams emitter = emitters[emitterIndex];
     uint capacity = uint(emitter.Slots.y);
     uint lane = gl_LocalInvocationID.x;
-    uint phase = sim.pad0 >> 1u;
     if (phase == 4u)
     {
         if (lane != 0u) return;
@@ -321,7 +347,7 @@ void main()
     }
     if (phase == 5u)
     {
-        if (lane == 0u) consumeEvents(emitter);
+        if (lane == 0u) consumeEvents(emitter, emitterIndex);
         return;
     }
     uint budget = emitter.Events.z > 0.5 ? burstStates[emitter.StateSlot].Budget : min(uint(emitter.Slots.z), capacity);
@@ -337,64 +363,69 @@ void main()
             uint block = chunk + lane;
             uint count = block < blocks ? deadBlocks[block] : 0u;
             uint prefix = inclusivePrefix(count);
-            if (block < blocks) deadBlocks[block] = remainingBudget + prefix - count;
+            uint exclusive = remainingBudget + prefix - count;
+            if (block < blocks)
+                deadBlocks[block] = (count == 0u || exclusive >= budget) ? 0xffffffffu : exclusive;
             barrier();
-            if (lane == 0u) remainingBudget += deadPrefix[63];
+            if (lane == 0u) remainingBudget += deadPrefixA[63];
             barrier();
         }
         return;
     }
-    if (phase == 1u || phase == 3u)
+    uint cursor = uint(emitter.Slots.w);
+    if (phase == 3u)
     {
         uint block = gl_WorkGroupID.x;
+        uint blockOffset = deadBlocks[block];
+        if (blockOffset >= budget) return;
         uint ordinal = block * 64u + lane;
         bool valid = ordinal < capacity;
-        uint slot = uint(emitter.Slots.x) + ((uint(emitter.Slots.w) + ordinal) % capacity);
-        GpuParticle particle = GpuParticle(vec4(0.0), vec4(0.0), vec4(0.0), 0.0, 0u, 0u, 0u);
-        bool dead = false;
-        if (valid)
-        {
-            particle = phase == 1u ? integrateParticle(emitter, slot) : particles[slot];
-            dead = particle.ActiveEmitter == 0u;
-        }
-        if (phase == 1u && budget == 0u)
-        {
-            if (valid) particles[slot] = particle;
-            return;
-        }
+        uint slot = uint(emitter.Slots.x) + (cursor == 0u ? ordinal : ((cursor + ordinal) % capacity));
+        bool dead = valid && particles[slot].ActiveEmitter == 0u;
         uint rank = inclusivePrefix(dead ? 1u : 0u);
-        if (phase == 1u)
-        {
-            if (valid) particles[slot] = particle;
-            if (lane == 0u) deadBlocks[block] = deadPrefix[63];
-        }
-        else if (valid && dead && deadBlocks[block] + rank <= budget)
-            particles[slot] = spawnParticle(emitter, slot);
+        if (valid && dead && blockOffset + rank <= budget)
+            particles[slot] = spawnParticle(emitter, emitterIndex, slot);
         return;
     }
-    // Small emitters keep one dispatch, using the same integration and block-local prefix.
-    if (lane == 0u) remainingBudget = budget;
-    barrier();
-    for (uint chunk = 0u; chunk < capacity; chunk += 64u)
+    if (phase == 0u && budget > 0u)
+    {
+        if (lane == 0u) remainingBudget = budget;
+        barrier();
+    }
+    uint chunkStart = phase == 1u ? gl_WorkGroupID.x * 64u : 0u;
+    uint chunkLimit = phase == 1u ? chunkStart + 64u : capacity;
+    for (uint chunk = chunkStart; chunk < chunkLimit; chunk += 64u)
     {
         uint ordinal = chunk + lane;
         bool valid = ordinal < capacity;
-        uint slot = uint(emitter.Slots.x) + ((uint(emitter.Slots.w) + ordinal) % capacity);
+        uint slot = uint(emitter.Slots.x) + (cursor == 0u ? ordinal : ((cursor + ordinal) % capacity));
         GpuParticle particle = GpuParticle(vec4(0.0), vec4(0.0), vec4(0.0), 0.0, 0u, 0u, 0u);
-        bool dead = false;
         if (valid)
-        {
             particle = integrateParticle(emitter, slot);
-            dead = particle.ActiveEmitter == 0u;
+        if (phase == 1u)
+        {
+            if (valid) particles[slot] = particle;
+            if (budget > 0u)
+            {
+                uint deadTotal = workgroupSum((valid && particle.ActiveEmitter == 0u) ? 1u : 0u);
+                if (lane == 0u) deadBlocks[gl_WorkGroupID.x] = deadTotal;
+            }
+            return;
         }
+        if (budget == 0u || remainingBudget == 0u)
+        {
+            if (valid) particles[slot] = particle;
+            continue;
+        }
+        bool dead = valid && particle.ActiveEmitter == 0u;
         uint rank = inclusivePrefix(dead ? 1u : 0u);
         if (valid)
         {
-            if (dead && rank <= remainingBudget) particle = spawnParticle(emitter, slot);
+            if (dead && rank <= remainingBudget) particle = spawnParticle(emitter, emitterIndex, slot);
             particles[slot] = particle;
         }
         barrier();
-        if (lane == 0u) remainingBudget -= min(remainingBudget, deadPrefix[63]);
+        if (lane == 0u) remainingBudget -= min(remainingBudget, deadPrefixA[63]);
         barrier();
     }
 }
