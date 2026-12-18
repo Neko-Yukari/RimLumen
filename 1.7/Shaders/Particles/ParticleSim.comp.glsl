@@ -325,7 +325,7 @@ void main()
     // Cursor-ordered dead ranks fill exactly min(budget, dead count), without atomics or readback.
     // Every workgroup crosses its local barriers uniformly, including lanes beyond the final slot.
     uint phase = sim.pad0 >> 1u;
-    uint emitterIndex = phase == 0u ? (sim.emitterIndex + gl_WorkGroupID.x) : sim.emitterIndex;
+    uint emitterIndex = sim.emitterIndex + (phase == 0u ? gl_WorkGroupID.x : gl_WorkGroupID.y);
     GpuEmitterParams emitter = emitters[emitterIndex];
     uint capacity = uint(emitter.Slots.y);
     uint lane = gl_LocalInvocationID.x;
@@ -353,19 +353,21 @@ void main()
     uint budget = emitter.Events.z > 0.5 ? burstStates[emitter.StateSlot].Budget : min(uint(emitter.Slots.z), capacity);
     // An explicit request can spend its entire budget on density debt in phase 4.
     if (budget == 0u && (phase == 2u || phase == 3u)) return;
+    uint tileSize = phase == 0u ? capacity : sim.pad1;
+    uint blocks = (capacity + tileSize - 1u) / tileSize;
+    uint row = gl_WorkGroupID.y * blocks;
     if (phase == 2u)
     {
-        uint blocks = (capacity + 63u) / 64u;
         if (lane == 0u) remainingBudget = 0u;
         barrier();
         for (uint chunk = 0u; chunk < blocks; chunk += 64u)
         {
             uint block = chunk + lane;
-            uint count = block < blocks ? deadBlocks[block] : 0u;
+            uint count = block < blocks ? deadBlocks[row + block] : 0u;
             uint prefix = inclusivePrefix(count);
             uint exclusive = remainingBudget + prefix - count;
             if (block < blocks)
-                deadBlocks[block] = (count == 0u || exclusive >= budget) ? 0xffffffffu : exclusive;
+                deadBlocks[row + block] = (count == 0u || exclusive >= budget) ? 0xffffffffu : exclusive;
             barrier();
             if (lane == 0u) remainingBudget += deadPrefixA[63];
             barrier();
@@ -373,59 +375,48 @@ void main()
         return;
     }
     uint cursor = uint(emitter.Slots.w);
+    uint tile = phase == 0u ? 0u : gl_WorkGroupID.x;
     if (phase == 3u)
     {
-        uint block = gl_WorkGroupID.x;
-        uint blockOffset = deadBlocks[block];
-        if (blockOffset >= budget) return;
-        uint ordinal = block * 64u + lane;
-        bool valid = ordinal < capacity;
-        uint slot = uint(emitter.Slots.x) + (cursor == 0u ? ordinal : ((cursor + ordinal) % capacity));
-        bool dead = valid && particles[slot].ActiveEmitter == 0u;
-        uint rank = inclusivePrefix(dead ? 1u : 0u);
-        if (valid && dead && blockOffset + rank <= budget)
-            particles[slot] = spawnParticle(emitter, emitterIndex, slot);
-        return;
+        uint offset = deadBlocks[row + tile];
+        if (offset >= budget) return;
+        budget -= offset;
     }
-    if (phase == 0u && budget > 0u)
-    {
-        if (lane == 0u) remainingBudget = budget;
-        barrier();
-    }
-    uint chunkStart = phase == 1u ? gl_WorkGroupID.x * 64u : 0u;
-    uint chunkLimit = phase == 1u ? chunkStart + 64u : capacity;
+    uint deadCount = 0u;
+    uint chunkStart = tile * tileSize;
+    uint chunkLimit = min(chunkStart + tileSize, capacity);
     for (uint chunk = chunkStart; chunk < chunkLimit; chunk += 64u)
     {
         uint ordinal = chunk + lane;
         bool valid = ordinal < capacity;
         uint slot = uint(emitter.Slots.x) + (cursor == 0u ? ordinal : ((cursor + ordinal) % capacity));
         GpuParticle particle = GpuParticle(vec4(0.0), vec4(0.0), vec4(0.0), 0.0, 0u, 0u, 0u);
-        if (valid)
+        if (valid && phase != 3u)
             particle = integrateParticle(emitter, slot);
         if (phase == 1u)
         {
             if (valid) particles[slot] = particle;
-            if (budget > 0u)
-            {
-                uint deadTotal = workgroupSum((valid && particle.ActiveEmitter == 0u) ? 1u : 0u);
-                if (lane == 0u) deadBlocks[gl_WorkGroupID.x] = deadTotal;
-            }
-            return;
+            if (valid && particle.ActiveEmitter == 0u) deadCount++;
+            continue;
         }
-        if (budget == 0u || remainingBudget == 0u)
+        if (budget == 0u)
         {
+            if (phase == 3u) break;
             if (valid) particles[slot] = particle;
             continue;
         }
-        bool dead = valid && particle.ActiveEmitter == 0u;
+        bool dead = valid && (phase == 3u ? particles[slot].ActiveEmitter : particle.ActiveEmitter) == 0u;
         uint rank = inclusivePrefix(dead ? 1u : 0u);
-        if (valid)
-        {
-            if (dead && rank <= remainingBudget) particle = spawnParticle(emitter, emitterIndex, slot);
+        if (dead && rank <= budget)
+            particles[slot] = spawnParticle(emitter, emitterIndex, slot);
+        else if (valid && phase == 0u)
             particles[slot] = particle;
-        }
+        budget -= min(budget, deadPrefixA[63]);
         barrier();
-        if (lane == 0u) remainingBudget -= min(remainingBudget, deadPrefixA[63]);
-        barrier();
+    }
+    if (phase == 1u && budget > 0u)
+    {
+        uint total = workgroupSum(deadCount);
+        if (lane == 0u) deadBlocks[row + tile] = total;
     }
 }

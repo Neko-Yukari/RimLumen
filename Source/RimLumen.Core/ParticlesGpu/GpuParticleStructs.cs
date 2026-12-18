@@ -90,7 +90,7 @@ internal struct GpuSimPushConstants
     public uint EmitterIndex;
     public uint FrameSeed;
     public uint Padding0; // bit 0: KillBelowFloor; bits 1+: simulation phase
-    public uint Padding1; // reserved
+    public uint Padding1; // slots per tile in simulation phases 1–3
 }
 
 internal static class GpuParticleProperties

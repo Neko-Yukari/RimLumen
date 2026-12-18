@@ -46,6 +46,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
         public bool GpuBurstCarry;
         public uint ResetVersion;
         public readonly List<GpuExplicitBurst> ExplicitBursts = new();
+        public int SpawnedSlotBound;
         public float MaxObservedSizeScale = 1f;
         public float MaxInheritedSizeFactor = 1f;
         public TrailState? Trail;
@@ -411,6 +412,9 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
                 continue;
             }
             int budget = (int)Math.Min(instance.Slots.Capacity, instance.PendingBurst + scheduled);
+            instance.SpawnedSlotBound = instance.GpuBurstCarry
+                ? instance.Slots.Capacity
+                : (int)Math.Min(instance.Slots.Capacity, (long)instance.SpawnedSlotBound + budget);
             instance.PendingBurst = 0;
             instance.UnspawnedBurstAge = 0f;
             int row = rows.Count;
@@ -494,7 +498,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenGpuParticleEngine, 
             };
             rows.Add(new ParticleEmitterFrame(instance.Id, parameters, instance.Curves, spec.TextureKey, spec.BlendMode,
                 instance.MapIndex, instance.IsVertical3D, spec.KillBelowFloor)
-                { MaterialTint = spec.MaterialTint, ColorSpace = spec.ColorSpace, Mesh = instance.Mesh });
+                { MaterialTint = spec.MaterialTint, ColorSpace = spec.ColorSpace, Mesh = instance.Mesh, ActiveInstances = instance.SpawnedSlotBound });
             if (spec.Trails is { } trailSpec && instance.Trail is { } trail)
             {
                 uint trailFlags =
@@ -765,6 +769,8 @@ internal readonly record struct ParticleEmitterFrame(int InstanceId, GpuEmitterP
     internal LumenColorSpace ColorSpace { get; init; }
     // Mesh mode: drawn instanced with this geometry instead of the billboard quad.
     internal LumenMeshGeometry? Mesh { get; init; }
+    // Monotonic high-water mark of particle slots reachable from slot 0 (cursor is always 0).
+    internal int ActiveInstances { get; init; } = (int)Parameters.Slots.Y;
 
     // -1 on either side means unscoped (no map known), which keeps offline frames drawing everything.
     internal bool IsVisibleOnMap(int currentMapIndex) =>

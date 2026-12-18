@@ -453,23 +453,23 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
                     BindComputeKernel(frame, kernel!, set);
                     trailKernelBound = false;
                 }
-                if (!ParticleSimulationDispatch.UsesParallelScan(emitterCapacity))
+                var batch = ParticleSimulationDispatch.Batch(emitters, emitterToTrail, i);
+                i += batch.Rows - 1;
+                if (batch.Tiles == 1)
                 {
-                    int runCount = ParticleSimulationDispatch.CountSmallEmitterBatchRun(emitters, emitterToTrail, i);
-                    DispatchSimulation(frame, push, runCount);
-                    i += runCount - 1;
+                    DispatchSimulation(frame, push, batch.Rows);
                     continue;
                 }
-                int blocks = ParticleSimulationDispatch.BlockCount(emitterCapacity);
+                push.Padding1 = ParticleSimulationDispatch.TileSize;
                 push.Padding0 |= 2u; // Integrate and count dead slots in parallel.
-                DispatchSimulation(frame, push, blocks);
-                if (emitterFrame.Parameters.Slots.Z == 0f && emitterFrame.Parameters.ExplicitCount == 0u) continue;
+                DispatchSimulation(frame, push, batch.Tiles, batch.Rows);
+                if (!batch.MaySpawn) continue;
                 RecordSimulationStageBarrier(frame, resources, eventWork, hasTrailWork);
                 push.Padding0 = (push.Padding0 & 1u) | 4u; // Exclusive prefix of block counts.
-                DispatchSimulation(frame, push, 1);
+                DispatchSimulation(frame, push, 1, batch.Rows);
                 RecordSimulationStageBarrier(frame, resources, eventWork, hasTrailWork);
                 push.Padding0 = (push.Padding0 & 1u) | 6u; // Respawn in cursor order.
-                DispatchSimulation(frame, push, blocks);
+                DispatchSimulation(frame, push, batch.Tiles, batch.Rows);
                 RecordSimulationStageBarrier(frame, resources, eventWork, hasTrailWork); // Scratch is reused by the next emitter.
                 continue;
             }
@@ -484,6 +484,7 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
                 BindComputeKernel(frame, kernel!, set);
                 trailKernelBound = false;
             }
+            push.Padding1 = ParticleSimulationDispatch.GroupWidth;
             push.Padding0 |= 2u;
             DispatchSimulation(frame, push, trailBlocks);
             RecordSimulationStageBarrier(frame, resources, eventWork, includeTrails: true);
@@ -596,11 +597,11 @@ internal sealed partial class LumenGpuParticleEngine : ILumenHdrDrawAppender, IL
             default(ReadOnlySpan<VkImageMemoryBarrier>));
     }
 
-    private void DispatchSimulation(in FrameContext frame, GpuSimPushConstants push, int groups)
+    private void DispatchSimulation(in FrameContext frame, GpuSimPushConstants push, int groups, int rows = 1)
     {
         frame.CommandBuffer.PushConstants(kernel!.PipelineLayout, VkShaderStageFlags.ComputeBit, 0,
             MemoryMarshal.AsBytes(new ReadOnlySpan<GpuSimPushConstants>(in push)));
-        frame.CommandBuffer.Dispatch(groups, 1, 1);
+        frame.CommandBuffer.Dispatch(groups, rows, 1);
     }
 
     private void DispatchTrailSimulation(in FrameContext frame, GpuSimPushConstants push, int groups)

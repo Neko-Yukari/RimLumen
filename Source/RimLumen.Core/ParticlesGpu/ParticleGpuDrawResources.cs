@@ -147,6 +147,12 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             int runCount = emitter.Mesh is null
                 ? CountBillboardBatchRun(snapshot.Emitters, texturePresent, textures, textureSrgb, snapshot.Context.CurrentMapIndex, i)
                 : 1;
+            int drawStride = MaxActiveInstancesInRun(snapshot.Emitters, i, runCount);
+            if (drawStride <= 0)
+            {
+                i += runCount - 1;
+                continue;
+            }
             Texture texture = textures[i];
             bool present = texturePresent[i];
             Material? material = emitter.Mesh is null
@@ -163,8 +169,8 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             properties[6] = DrawProperty.Vector(TintPropertyId, emitter.MaterialTint);
             properties[7] = DrawProperty.Vector(ColorPropertyId,
                 new Vector4(emitter.ColorSpace == LumenColorSpace.Linear ? 1f : 0f, textureSrgb[i] ? 1f : 0f, linearBlendFlag,
-                    runCount > 1 ? instances : 0f));
-            InstancedDrawInfo instancing = resources.DrawInstances(i, checked(runCount * instances));
+                    runCount > 1 ? drawStride : 0f));
+            InstancedDrawInfo instancing = resources.DrawInstances(i, checked(runCount * drawStride));
             Mesh drawn = emitter.Mesh is { } geometry ? meshes[geometry].Mesh : quad;
             var command = new MeshDrawCommand(drawn, material, range, Matrix4x4.Identity, 0,
                 RimLumenRenderHost.LumenRenderPassId, instancing);
@@ -233,6 +239,18 @@ internal sealed class ParticleGpuDrawResources : IDisposable
             end++;
         }
         return end - startIndex;
+    }
+
+    internal static int MaxActiveInstancesInRun(ReadOnlySpan<ParticleEmitterFrame> emitters, int startIndex, int runCount)
+    {
+        int max = 0;
+        for (int k = 0; k < runCount; k++)
+        {
+            ref readonly ParticleEmitterFrame e = ref emitters[startIndex + k];
+            int clamped = Math.Clamp(e.ActiveInstances, 0, (int)e.Parameters.Slots.Y);
+            if (clamped > max) max = clamped;
+        }
+        return max;
     }
 
     private static void PackCommonDrawProperties(Span<DrawProperty> properties, int row, bool texturePresent, LumenBlendMode blend,
